@@ -9,7 +9,8 @@
     "start": "node --experimental-strip-types src/main.ts"
   },
   "dependencies": {
+    "@open-wa/integration-webhook": "5.15.1",
     "@open-wa/wa-automate": "5.15.1",
-    "@open-wa/integration-webhook": "5.15.1"
+    "qrcode": "^1.5.4"
   }
 }

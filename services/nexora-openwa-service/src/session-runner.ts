@@ -1,0 +1,141 @@
+import { createRequire } from "node:module";
+import { buildOpenWaCreateOptions } from "../../../packages/nexora-protocol/src/openwa-options.ts";
+
+const QRCode = createRequire(import.meta.url)("qrcode") as {
+  toDataURL: (value: string, options: { margin: number; width: number }) => Promise<string>;
+};
+type LiveState = {
+  configured: boolean;
+  connected: boolean;
+  label: "Connecté" | "Non connecté" | "En attente de configuration";
+  error: string | null;
+  qr: string | null;
+};
+
+const state: LiveState = {
+  configured: false,
+  connected: false,
+  label: "En attente de configuration",
+  error: null,
+  qr: null,
+};
+
+export function openWaState(): LiveState {
+  return { ...state, qr: null };
+}
+
+export function openWaQr(): string | null {
+  return state.connected ? null : state.qr;
+}
+
+export async function bootOpenWa(env: { [key: string]: string | undefined }): Promise<void> {
+  const licenseKey = env["OPENWA_LICENSE_KEY"]?.trim();
+  const sessionId = env["OPENWA_SESSION_ID"]?.trim();
+  const sessionDataPath = env["OPENWA_SESSION_DATA_PATH"]?.trim() || "/data";
+  if (!licenseKey || !sessionId) return;
+  state.configured = true;
+  state.label = "Non connecté";
+  const executablePath = env["CHROME_PATH"]?.trim();
+  const inDocker = env["OPENWA_IN_DOCKER"] === "true";
+  await report(env, sessionId, { status: "starting", qr: null, error: null, connected: false });
+  const wa = await import("@open-wa/wa-automate");
+  wa.setCliOutputSink({
+    write(entry) {
+      if (entry.level === "error") console.error(redact(entry.message));
+    },
+    status(update) {
+      console.log(`openwa:${update.phase}`);
+      if (update.phase === "client.ready") markConnected();
+      if (update.phase === "auth.qr") state.connected = false;
+      if (update.phase === "error" && update.detail) state.error = redact(update.detail).slice(0, 300);
+    },
+    async qr(payload) {
+      if (payload.sessionId && payload.sessionId !== sessionId) return;
+      const image = await qrImage(payload.qr);
+      if (!image) return;
+      state.qr = image;
+      state.connected = false;
+      state.label = "Non connecté";
+      await report(env, sessionId, { status: "qr", qr: image, error: null, connected: false });
+    },
+  });
+  try {
+    const started = wa.create(buildOpenWaCreateOptions({
+      sessionId,
+      sessionDataPath,
+      licenseKey,
+      ...(executablePath ? { executablePath } : {}),
+      ...(inDocker ? { inDocker: true } : {}),
+    }));
+    await started;
+    markConnected();
+    await report(env, sessionId, { status: "connected", qr: null, error: null, connected: true });
+  } catch (caught) {
+    const message = redact(caught instanceof Error ? caught.message : "La session OpenWA n'a pas démarré").slice(0, 300);
+    state.connected = false;
+    state.label = "Non connecté";
+    state.error = message;
+    await report(env, sessionId, { status: "error", qr: null, error: message, connected: false });
+  }
+}
+
+function markConnected() {
+  state.connected = true;
+  state.qr = null;
+  state.label = "Connecté";
+  state.error = null;
+}
+
+async function qrImage(value: string): Promise<string | null> {
+  const raw = value.trim();
+  if (!raw) return null;
+  if (raw.startsWith("data:image/")) return raw;
+  try {
+    return await QRCode.toDataURL(raw, { margin: 1, width: 280 });
+  } catch {
+    return null;
+  }
+}
+
+async function report(
+  env: { [key: string]: string | undefined },
+  sessionId: string,
+  patch: { status: string; qr: string | null; error: string | null; connected: boolean },
+) {
+  const url = (env["SUPABASE_URL"] || env["VITE_SUPABASE_URL"])?.replace(/\/$/, "");
+  const key = env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  if (!url || !key) return;
+  const headers = {
+    apikey: key,
+    Authorization: `Bearer ${key}`,
+    "Content-Type": "application/json",
+    Prefer: "return=minimal",
+  };
+  const when = patch.connected ? new Date().toISOString() : null;
+  const expires = patch.qr ? new Date(Date.now() + 45_000).toISOString() : null;
+  await fetch(`${url}/rest/v1/whatsapp_sessions?session_id=eq.${encodeURIComponent(sessionId)}`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({
+      status: patch.status,
+      qr_text: patch.qr,
+      qr_expires_at: expires,
+      last_error: patch.error,
+      connected_at: when,
+    }),
+  }).catch(() => undefined);
+  await fetch(`${url}/rest/v1/whatsapp_accounts?session_id=eq.${encodeURIComponent(sessionId)}&scope=eq.central`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({
+      status: patch.connected ? "connected" : patch.status === "error" ? "error" : "disconnected",
+      connected_at: when,
+    }),
+  }).catch(() => undefined);
+}
+
+export function redact(text: string) {
+  return text
+    .replace(/OWA_[A-Z0-9-]+/g, "[licence]")
+    .replace(/sk-[A-Za-z0-9_-]+/g, "[clé]");
+}

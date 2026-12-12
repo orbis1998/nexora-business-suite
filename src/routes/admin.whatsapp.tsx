@@ -59,6 +59,7 @@ function CentralWhatsappPage() {
           <p className="mt-2 text-3xl font-semibold">{label}</p>
           <dl className="mt-6 grid gap-3 text-sm">
             <div><dt className="text-muted-foreground">Numéro configuré</dt><dd>{status?.phone || "Aucun"}</dd></div>
+            <div><dt className="text-muted-foreground">Identifiant de session</dt><dd className="font-mono text-xs">{status?.session_id || "Enregistrez d'abord le numéro"}</dd></div>
             <div><dt className="text-muted-foreground">Session OpenWA</dt><dd>{status?.session_status || "absente"}</dd></div>
             <div><dt className="text-muted-foreground">Dernière connexion</dt><dd>{status?.connected_at ? new Date(status.connected_at).toLocaleString("fr-FR") : "Jamais"}</dd></div>
             <div><dt className="text-muted-foreground">Messages reçus sur WhatsApp</dt><dd>{status?.inbound ?? 0}</dd></div>
@@ -75,7 +76,9 @@ function CentralWhatsappPage() {
         </Panel>
         <Panel>
           <h2 className="font-semibold">QR code</h2>
-          {status?.qr ? (
+          {status?.qr?.startsWith("data:image/") ? (
+            <img src={status.qr} alt="QR de liaison du numéro central NEXORA" className="mt-4 h-56 w-56" />
+          ) : status?.qr ? (
             <p className="mt-3 break-all text-xs">{status.qr}</p>
           ) : (
             <p className="mt-3 text-sm text-muted-foreground">Le QR apparaîtra ici lorsque le service OpenWA aura démarré une connexion. Aucun code n'est affiché tant que ce n'est pas le cas.</p>

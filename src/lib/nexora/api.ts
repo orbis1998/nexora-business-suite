@@ -358,6 +358,7 @@ export type CentralWhatsappStatus = {
   outbound: number;
   ai_enabled: boolean;
   qr: string | null;
+  session_id: string | null;
 };
 
 export async function fetchCentralWhatsapp() {
