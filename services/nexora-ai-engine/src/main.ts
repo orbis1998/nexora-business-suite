@@ -1,23 +1,30 @@
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { AI_WAITING, assistantReadiness, listenHost, requireService, startService, writeJson } from "../../../packages/nexora-protocol/src/index.ts";
+import { deploymentRevision, isRailway } from "../../../packages/nexora-protocol/src/health.ts";
 import { mintRealtimeClientSecret } from "../../../packages/nexora-protocol/src/call.ts";
 import { answerEstablishmentSearch, conversationApiKey, fetchApprovedBusinesses, type ApprovedEstablishment } from "../../../packages/nexora-protocol/src/conversation.ts";
 import { replyWithAssistant } from "./provider.ts";
 import { groundedLiveReply } from "./live-reply.ts";
 
 const token = process.env["NEXORA_INTERSERVICE_TOKEN"]?.trim();
-const port = Number(process.env["PORT"] ?? 8788);
+const railway = isRailway(process.env);
+const port = Number(process.env["PORT"] || (railway ? 8080 : 8788));
 
 startService({
   name: "nexora-ai-engine",
   port,
-  host: listenHost(process.env),
+  host: railway && !process.env["HOST"]?.trim() ? "::" : listenHost(process.env),
   routes(req, res, url) {
     if (req.method === "POST" && url.pathname === "/whatsapp/status") {
-      if (!requireService(req, token)) writeJson(res, 401, { error: "Authentification requise" });
+      if (!requireService(req, token)) {
+        console.warn(`engine:whatsapp-status ${token ? "unauthorized" : "token-missing"}`);
+        writeJson(res, 401, { error: "Authentification requise" });
+      }
       else {
         const { supabaseUrl, anonKey } = supabaseRead();
+        console.info("engine:whatsapp-status authenticated");
         writeJson(res, 200, {
+          revision: deploymentRevision(process.env),
           text: assistantReadiness(conversationApiKey(process.env)).configured,
           voice: Boolean(process.env["OPENAI_API_KEY"]?.trim()),
           catalog: Boolean(supabaseUrl?.trim() && anonKey?.trim()),
@@ -60,6 +67,7 @@ async function openCall(res: ServerResponse, whatsapp: boolean) {
   const secret = await mintRealtimeClientSecret({
     apiKey: process.env["OPENAI_API_KEY"], ...(whatsapp ? { model: "gpt-realtime" } : {}),
   });
+  if (whatsapp) console.info(`engine:whatsapp-call ${"clientSecret" in secret ? "ready" : secret.configured ? "provider-failed" : "key-missing"}`);
   if ("clientSecret" in secret) writeJson(res, 200, secret);
   else writeJson(res, secret.configured ? 502 : whatsapp ? 503 : 200, whatsapp ? { error: "Realtime indisponible" } : secret);
 }
@@ -113,29 +121,35 @@ async function search(req: IncomingMessage, res: ServerResponse) {
 
 function supabaseRead() {
   return {
-    supabaseUrl: process.env["VITE_SUPABASE_URL"] || process.env["SUPABASE_URL"],
-    anonKey: process.env["VITE_SUPABASE_ANON_KEY"] || process.env["SUPABASE_ANON_KEY"],
+    supabaseUrl: process.env["VITE_SUPABASE_URL"]?.trim() || process.env["SUPABASE_URL"]?.trim(),
+    anonKey: process.env["VITE_SUPABASE_ANON_KEY"]?.trim() || process.env["SUPABASE_ANON_KEY"]?.trim(),
   };
 }
 
 async function liveReply(req: IncomingMessage, res: ServerResponse) {
   const apiKey = conversationApiKey(process.env);
   if (!assistantReadiness(apiKey).configured || !apiKey) {
+    console.warn("engine:whatsapp-text key-missing");
     writeJson(res, 503, { configured: false });
     return;
   }
+  let stage = "request";
   try {
     const body = await readJson(req);
     const message = typeof body["message"] === "string" ? body["message"].trim().slice(0, 900) : "";
     if (!message) return writeJson(res, 400, { error: "Message vide" });
     const env = supabaseRead();
+    stage = "catalog";
+    const catalog = await loadCatalog(message);
+    stage = "provider";
     const reply = await groundedLiveReply({
       apiKey,
       message,
       previous: typeof body["previous"] === "string" ? body["previous"] : "",
       instructions: typeof body["instructions"] === "string" ? body["instructions"] : "",
-      catalog: await loadCatalog(message),
+      catalog,
       async loadDetails(rpc, id) {
+        stage = "offers";
         if (!env.supabaseUrl || !env.anonKey) throw new Error("Registre indisponible");
         const response = await fetch(`${env.supabaseUrl.replace(/\/$/, "")}/rest/v1/rpc/${rpc}`, {
           method: "POST",
@@ -147,8 +161,10 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
         return await response.json() as Record<string, unknown>[];
       },
     });
+    console.info(`engine:whatsapp-text ${reply.error ? "provider-failed" : "ready"}`);
     writeJson(res, reply.error ? 502 : 200, { configured: reply.configured, text: reply.text, model: reply.model, usage: reply.usage });
   } catch {
+    console.warn(`engine:whatsapp-text ${stage}-failed`);
     writeJson(res, 502, { error: "Réponse NEXORA indisponible" });
   }
 }

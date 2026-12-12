@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
+import { engineLink } from "../../services/nexora-openwa-service/src/engine-link";
 import { attachLiveAssistant } from "../../services/nexora-openwa-service/src/live-assistant";
 import { attachVoiceAssistant, pcmResampler, type VoiceClient } from "../../services/nexora-openwa-service/src/voice-assistant";
 import { groundedLiveReply } from "../../services/nexora-ai-engine/src/live-reply";
@@ -38,10 +39,115 @@ describe("central WhatsApp live integration", () => {
     receive({ ...message, isGroupMsg: true });
     receive({ ...message, fromMe: true });
     receive({ ...message, chatId: "999999999@c.us" });
+    await vi.waitFor(() => expect(calls).toContain("/rest/v1/rpc/central_finish_text"));
     receive(message);
     await vi.waitFor(() => expect(calls.filter((path) => path.endsWith("central_receive_text"))).toHaveLength(2));
     expect(send).toHaveBeenCalledExactlyOnceWith(message.from, reply.text);
     expect(calls.indexOf("sent")).toBeLessThan(calls.indexOf("/rest/v1/rpc/central_finish_text"));
+  });
+
+  it("uses Railway's current environment variables and sends text and call requests to the identified engine on 8080", async () => {
+    type Message = Parameters<Parameters<typeof attachLiveAssistant>[0]["onMessage"]>[0];
+    let receive: Message = () => undefined;
+    let receiveAny: Message = () => undefined;
+    let incomingCall: Parameters<VoiceClient["onIncomingCall"]>[0] = () => undefined;
+    const central = "http://nexora-ai-engine.railway.internal";
+    const send = vi.fn(async () => "outbound");
+    const report = vi.fn();
+    const http = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith("/central_assistant_context")) return Response.json({ enabled: true, daily_limit: null, tokens_used: 0 });
+      if (path.endsWith("/central_receive_text")) return Response.json("conversation");
+      if (path.endsWith("/central_finish_text")) return Response.json(null);
+      if (String(url) === `${central}:8788/health`) throw new TypeError("ECONNREFUSED");
+      if (path === "/health") return Response.json({ ok: true, service: "nexora-ai-engine" });
+      if (path === "/whatsapp/status") return Response.json({ text: true, voice: true, catalog: true, revision: "1234abcd" });
+      if (path === "/whatsapp/reply") return Response.json({ configured: true, text: "Bonjour" });
+      if (path === "/whatsapp/call-secret") return Response.json({}); // No actual WebSocket.
+      throw new Error("Unexpected request");
+    });
+    await attachLiveAssistant({
+      onMessage(cb) { receive = cb; return { active: true }; },
+      onAnyMessage(cb) { receiveAny = cb; return { active: true }; },
+      onIncomingCall(cb) { incomingCall = cb; }, onCallState() {}, sendText: send,
+    }, {
+      RAILWAY_ENVIRONMENT_NAME: "production", NEXORA_AI_ENGINE_URL: `${central}:8788`,
+      SUPABASE_URL: "https://db.example.test", SUPABASE_SERVICE_ROLE_KEY: "storage",
+      NEXORA_INTERSERVICE_TOKEN: "test",
+    }, "nx1234567890abcdef", http, report);
+    await vi.waitFor(() => expect(report).toHaveBeenCalledWith({ engine: "1234abcd", error: null }));
+    const message = { id: "inbound", from: "123456789@lid", fromMe: false, type: "chat", body: "Bonjour" };
+    receiveAny({ ...message, id: "out", fromMe: true });
+    receiveAny({ ...message, id: "true_out", self: "out" });
+    receiveAny({ ...message, id: "group", chatId: "123456789@g.us" });
+    receiveAny({ from: message.from, body: message.body, id: "unknown-direction" });
+    receiveAny({ ...message, id: { _serialized: "inbound" }, from: { _serialized: message.from } });
+    receive(message);
+    incomingCall({
+      id: "call", generation: "one", direction: "incoming", peer: message.from,
+      terminal: false, video: false, accept: vi.fn(), end: vi.fn(),
+    });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith(message.from, "Bonjour"));
+    const urls = http.mock.calls.map(([url]) => String(url));
+    expect(urls.filter((url) => url.endsWith("central_receive_text"))).toHaveLength(1);
+    expect(urls.filter((url) => url.includes("/whatsapp/")).sort()).toEqual([
+      `${central}:8080/whatsapp/call-secret`, `${central}:8080/whatsapp/reply`, `${central}:8080/whatsapp/status`,
+    ]);
+    for (const [url, init] of http.mock.calls) {
+      if (String(url).endsWith("/health")) {
+        expect(init?.headers).toBeUndefined();
+        expect(init?.body).toBeUndefined();
+      }
+    }
+  });
+
+  it("does not send data to an unrelated health endpoint and follows a port change without a restart", async () => {
+    let port = "8788";
+    const http = vi.fn(async (url: string | URL | Request) => {
+      const valid = new URL(String(url)).port === port;
+      return Response.json({ ok: true, service: valid ? "nexora-ai-engine" : "nexora-openwa" });
+    });
+    const resolve = engineLink(undefined, true, http)!;
+    await expect(resolve()).resolves.toBe("http://nexora-ai-engine.railway.internal:8788");
+    port = "8080";
+    await expect(resolve()).resolves.toBe("http://nexora-ai-engine.railway.internal:8080");
+    port = "";
+    await expect(resolve()).rejects.toThrow("ENGINE_UNREACHABLE");
+    expect(http).toHaveBeenCalledTimes(6);
+    await expect(engineLink("http://custom.internal:9000/", true, http)!()).resolves.toBe("http://custom.internal:9000");
+    expect(http).toHaveBeenCalledTimes(6);
+  });
+
+  it("shares a cold-start retry between simultaneous requests, using only anonymous GETs", async () => {
+    let checks = 0;
+    const http = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      expect(init?.method).toBe("GET");
+      expect(init?.headers).toBeUndefined();
+      if (++checks < 3) throw new TypeError("ECONNREFUSED");
+      return Response.json({ ok: true, service: "nexora-ai-engine" });
+    });
+    const resolve = engineLink(undefined, true, http)!;
+    const current = "http://nexora-ai-engine.railway.internal:8080";
+    await expect(Promise.all([resolve(), resolve()])).resolves.toEqual([current, current]);
+    expect(checks).toBe(3);
+  });
+
+  it("reports a bad interservice token without retrying or exposing its value", async () => {
+    const report = vi.fn();
+    const http = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).endsWith("central_assistant_context")) return Response.json(null);
+      if (String(url).endsWith("/health")) return Response.json({ ok: true, service: "nexora-ai-engine" });
+      return Response.json({ error: "private-value" }, { status: 401 });
+    });
+    await attachLiveAssistant({
+      onMessage: () => ({ active: true }), onCallState() {}, onIncomingCall() {}, sendText: vi.fn(),
+    }, {
+      RAILWAY_ENVIRONMENT_ID: "example", NEXORA_INTERSERVICE_TOKEN: "private-value",
+      SUPABASE_URL: "https://db.example.test", SUPABASE_SERVICE_ROLE_KEY: "storage",
+    }, "nx1234567890abcdef", http, report);
+    await vi.waitFor(() => expect(report).toHaveBeenCalledWith({ error: expect.stringContaining("NEXORA_INTERSERVICE_TOKEN") }));
+    expect(JSON.stringify(report.mock.calls)).not.toContain("private-value");
+    expect(http.mock.calls.filter(([url]) => String(url).endsWith("/whatsapp/status"))).toHaveLength(1);
   });
 
   it("listens for calls without capability preflight and checks the caller before opening Realtime", async () => {

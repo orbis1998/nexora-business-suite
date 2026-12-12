@@ -1,11 +1,21 @@
+import { isRailway } from "../../../packages/nexora-protocol/src/health.ts";
+import { engineLink } from "./engine-link.ts";
 import { attachVoiceAssistant, type VoiceClient } from "./voice-assistant.ts";
 
 type Env = Record<string, string | undefined>;
-type Incoming = { id: string; from?: string; chatId?: string; fromMe?: boolean; isGroupMsg?: boolean; isMedia?: boolean; isNotification?: boolean; type?: string; body?: string | undefined; content?: string | undefined };
+type WhatsAppId = string | { _serialized?: string; fromMe?: boolean };
+type Incoming = {
+  id: WhatsAppId; from?: WhatsAppId; chatId?: WhatsAppId; fromMe?: boolean; self?: string;
+  isGroupMsg?: boolean; isMedia?: boolean; isNotification?: boolean; broadcast?: boolean | undefined;
+  type?: string; body?: string | undefined; content?: string | undefined;
+};
 type TextClient = {
   onMessage(cb: (message: Incoming) => void): { active: boolean };
+  onAnyMessage?(cb: (message: Incoming) => void): { active: boolean };
   sendText(chat: string, text: string): Promise<string>;
 };
+type EngineStatus = { text: boolean; voice: boolean; catalog: boolean; revision?: string };
+export type AssistantReport = { error: string | null; engine?: string };
 export type LiveContext = { enabled: boolean; instructions: string; previous_reply: string | null; daily_limit: number | null; tokens_used: number };
 export type LiveReply = { configured: boolean; text: string; model: string | null; usage: { input_tokens: number; output_tokens: number } | null };
 export type LiveBackend = {
@@ -23,18 +33,30 @@ export function safeCode(value: unknown): string {
   return typeof value === "string" && /^[A-Z][A-Z_]{1,63}$/.test(value) ? value : "unknown";
 }
 
-export async function attachLiveAssistant(client: TextClient & VoiceClient, env: Env, sessionId: string, http: typeof fetch = fetch) {
+function serialized(id: WhatsAppId | undefined) {
+  return typeof id === "string" ? id : id?._serialized;
+}
+
+export async function attachLiveAssistant(
+  client: TextClient & VoiceClient, env: Env, sessionId: string, http: typeof fetch = fetch,
+  report: (status: AssistantReport) => void = () => {},
+) {
   const supabase = (env["SUPABASE_URL"] || env["VITE_SUPABASE_URL"])?.trim().replace(/\/+$/, "");
   const key = env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
-  const engine = env["NEXORA_AI_ENGINE_URL"]?.trim().replace(/\/+$/, "") ||
-    (env["RAILWAY_ENVIRONMENT"] ? "http://nexora-ai-engine.railway.internal:8788" : "");
+  const railway = isRailway(env);
+  const engine = engineLink(env["NEXORA_AI_ENGINE_URL"], railway, http);
   const token = env["NEXORA_INTERSERVICE_TOKEN"]?.trim();
   if (!supabase || !key) {
     console.warn("openwa:assistant-storage-config-missing");
+    report({ error: "Configuration Supabase manquante dans nexora-openwa." });
     return;
   }
   const engineConfigured = Boolean(engine && token);
-  if (!engineConfigured) console.warn("openwa:assistant-engine-config-missing");
+  if (!engineConfigured) {
+    const missing = !token ? "NEXORA_INTERSERVICE_TOKEN" : "NEXORA_AI_ENGINE_URL";
+    console.warn(`openwa:assistant-engine-config-missing ${missing}`);
+    report({ error: `${missing} absent de nexora-openwa.` });
+  }
   async function request<T>(base: string, path: string, headers: Record<string, string>, body: object, timeout: number): Promise<T> {
     let response: Response;
     try {
@@ -56,7 +78,10 @@ export async function attachLiveAssistant(client: TextClient & VoiceClient, env:
     }
   }
   const sql = <T>(fn: string, body: object) => request<T>(supabase, `/rest/v1/rpc/${fn}`, { apikey: key, Authorization: `Bearer ${key}` }, { p_session_id: sessionId, ...body }, 10_000);
-  const ai = <T>(path: string, body: object, timeout: number) => request<T>(engine, path, { Authorization: `Bearer ${token}` }, body, timeout);
+  async function ai<T>(path: string, body: object, timeout: number): Promise<T> {
+    if (!engine || !token) throw new Error("Moteur non configuré");
+    return request<T>(await engine(), path, { Authorization: `Bearer ${token}` }, body, timeout);
+  }
   const backend: LiveBackend = {
     context: (conversation, chat) => sql("central_assistant_context", {
       p_conversation_id: conversation ?? null, p_chat: chat ?? null,
@@ -70,29 +95,46 @@ export async function attachLiveAssistant(client: TextClient & VoiceClient, env:
   };
 
   const queue = new Map<string, Promise<void>>();
-  const listener = client.onMessage((incoming) => {
+  const processing = new Set<string>();
+  function receive(incoming: Incoming, source: "message" | "any") {
+    const id = serialized(incoming.id);
+    const keyFromMe = typeof incoming.id === "object" && incoming.id?.fromMe;
+    if (incoming.fromMe || keyFromMe || incoming.self === "out" || id?.startsWith("true_")) return;
+    // The optional second bridge also receives our own sends: require explicit inbound evidence.
+    if (source === "any" && incoming.fromMe !== false && incoming.self !== "in" && !id?.startsWith("false_")) return;
     // OpenWA documents `from` as the reply address. Never rewrite a private LID.
-    const chat = incoming.from ?? incoming.chatId;
-    const text = (incoming.body || incoming.content || "").trim().slice(0, 4000);
-    if (!text || !incoming.id || incoming.fromMe || incoming.isGroupMsg || incoming.isMedia || incoming.isNotification ||
-      (incoming.type !== undefined && incoming.type !== "chat") || !isDirectChat(chat)) return;
-    console.info("openwa:text-received");
+    const chatId = serialized(incoming.chatId);
+    const chat = serialized(incoming.from) || chatId;
+    if (incoming.isGroupMsg || incoming.broadcast || (chatId && !isDirectChat(chatId)) || !isDirectChat(chat)) {
+      if (source === "message") console.info("openwa:text-skipped non-direct");
+      return;
+    }
+    const body = incoming.body || incoming.content;
+    const text = typeof body === "string" ? body.trim().slice(0, 4000) : "";
+    if (!text || !id || incoming.isMedia || incoming.isNotification ||
+      (incoming.type !== undefined && incoming.type !== "chat" && incoming.type !== "text")) {
+      if (source === "message") console.info("openwa:text-skipped non-text-or-missing-id");
+      return;
+    }
+    if (processing.has(id)) return;
+    processing.add(id);
+    console.info(`openwa:text-received source=${source}`);
     const pending = (queue.get(chat) ?? Promise.resolve()).then(async () => {
-      const conversation = await sql<string | null>("central_receive_text", { p_chat: chat, p_message_id: incoming.id, p_body: text });
+      const conversation = await sql<string | null>("central_receive_text", { p_chat: chat, p_message_id: id, p_body: text });
       if (!conversation) { console.info("openwa:text-already-seen-or-session-ineligible"); return; }
       if (!engineConfigured) return;
       const ctx = await backend.context(conversation);
       if (!canAnswer(ctx)) { console.info(`openwa:text-paused ${assistantPauseReason(ctx)}`); return; }
       const reply = await backend.reply(text, ctx);
       if (!reply?.configured || !reply.text?.trim()) { console.warn("openwa:text-empty-reply"); return; }
-      let id: string | null = null;
+      let sentId: string | null = null;
       try {
         const latest = await backend.context(conversation);
         if (!canAnswer(latest)) { console.info(`openwa:text-paused ${assistantPauseReason(latest)}`); return; }
         try {
           const result = await client.sendText(chat, reply.text.slice(0, 4000));
           if (typeof result === "string" && result.trim()) {
-            id = result;
+            sentId = result;
             console.info("openwa:text-accepted");
           } else console.warn("openwa:text-send-not-confirmed");
         } catch (error) {
@@ -101,25 +143,51 @@ export async function attachLiveAssistant(client: TextClient & VoiceClient, env:
         }
       } finally {
         // Never repeat sendText on an uncertain transport result. Only the provider ID counts as accepted.
-        await backend.finish(conversation, id, reply);
+        await backend.finish(conversation, sentId, reply);
       }
     }).catch((error: unknown) => console.warn(`openwa:text-workflow-failed ${safeStage(error)}`));
     queue.set(chat, pending);
-    void pending.finally(() => { if (queue.get(chat) === pending) queue.delete(chat); });
-  });
-  if (!listener.active) throw new Error("Écoute WhatsApp indisponible");
+    void pending.finally(() => {
+      processing.delete(id);
+      if (queue.get(chat) === pending) queue.delete(chat);
+    });
+  }
+  const listener = client.onMessage((incoming) => receive(incoming, "message"));
+  let anyActive = false;
+  try {
+    anyActive = client.onAnyMessage?.((incoming) => receive(incoming, "any")).active ?? false;
+  } catch { console.warn("openwa:any-listener-unavailable"); }
+  if (!listener.active && !anyActive) throw new Error("Écoute WhatsApp indisponible");
   console.log("openwa:text-listener-ready");
   void backend.context().then((ctx) => {
     console.info(`openwa:assistant-context ${canAnswer(ctx) ? "enabled" : assistantPauseReason(ctx)}`);
   }).catch((error: unknown) => console.warn(`openwa:assistant-context-failed ${safeStage(error)}`));
-  if (engineConfigured) {
-    void ai<{ text: boolean; voice: boolean; catalog: boolean }>("/whatsapp/status", {}, 5_000).then((status) => {
-      console.info(`openwa:engine-status text=${status?.text === true} voice=${status?.voice === true} catalog=${status?.catalog === true}`);
-    }).catch((error: unknown) => console.warn(`openwa:engine-status-failed ${safeStage(error)}`));
+  const calls = env["OPENWA_AI_CALLS_ENABLED"]?.trim().toLowerCase();
+  const voiceEnabled = calls === "true" || (!calls && railway);
+  async function checkEngine(attempt = 0) {
+    try {
+      const status = await ai<EngineStatus>("/whatsapp/status", {}, 5_000);
+      const revision = status?.revision && /^[0-9a-f]{7,8}$/i.test(status.revision) ? status.revision : "unknown";
+      console.info(`openwa:engine-status text=${status?.text === true} voice=${status?.voice === true} catalog=${status?.catalog === true} git=${revision}`);
+      const missing = [
+        !status?.text && "clé OpenAI texte", !status?.catalog && "SUPABASE_URL ou SUPABASE_ANON_KEY",
+        voiceEnabled && !status?.voice && "OPENAI_API_KEY pour les appels",
+      ].filter(Boolean);
+      report({ engine: revision, error: missing.length ? `Configuration manquante dans nexora-ai-engine : ${missing.join(", ")}.` : null });
+    } catch (error) {
+      const reason = safeStage(error);
+      console.warn(`openwa:engine-status-failed ${reason}`);
+      if (railway && attempt < 2 && /network:|timeout|HTTP 50[234]/.test(reason)) {
+        setTimeout(() => void checkEngine(attempt + 1), attempt === 0 ? 5_000 : 15_000).unref();
+        return;
+      }
+      report({ error: reason.endsWith("HTTP 401") ? "Vérifier NEXORA_INTERSERVICE_TOKEN sur les deux services." : `Moteur IA indisponible : ${reason}.` });
+    }
   }
-  const calls = env["OPENWA_AI_CALLS_ENABLED"];
-  if (engineConfigured && (calls === "true" || (!calls && env["RAILWAY_ENVIRONMENT"]))) await attachVoiceAssistant(client, backend);
-  else if (engineConfigured) console.info("openwa:voice-disabled");
+  if (!engineConfigured) return;
+  void checkEngine();
+  if (voiceEnabled) await attachVoiceAssistant(client, backend);
+  else console.info("openwa:voice-disabled");
 }
 
 export function canAnswer(ctx: LiveContext | null): ctx is LiveContext {

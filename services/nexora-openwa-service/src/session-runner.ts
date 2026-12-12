@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
+import { deploymentRevision } from "../../../packages/nexora-protocol/src/health.ts";
 import { buildOpenWaCreateOptions } from "../../../packages/nexora-protocol/src/openwa-options.ts";
-import { attachLiveAssistant } from "./live-assistant.ts";
+import { attachLiveAssistant, type AssistantReport } from "./live-assistant.ts";
 
 const QRCode = createRequire(import.meta.url)("qrcode") as {
   toDataURL: (value: string, options: { margin: number; width: number }) => Promise<string>;
@@ -33,13 +34,14 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
   const licenseKey = env["OPENWA_LICENSE_KEY"]?.trim();
   const sessionId = env["OPENWA_SESSION_ID"]?.trim();
   const sessionDataPath = env["OPENWA_SESSION_DATA_PATH"]?.trim() || "/data";
-  if (!sessionId) return;
+  if (!sessionId) { console.warn("openwa:missing OPENWA_SESSION_ID"); return; }
   state.configured = true;
   state.label = "Non connecté";
   const executablePath = env["CHROME_PATH"]?.trim();
   const inDocker = env["OPENWA_IN_DOCKER"] === "true";
   await report(env, sessionId, { status: "starting", qr: null, error: null, connected: false });
   const wa = await import("@open-wa/wa-automate");
+  let initialLoad = true;
   wa.setCliOutputSink({
     write(entry) {
       const message = redact(entry.message);
@@ -48,15 +50,22 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
     },
     status(update) {
       console.error(`openwa:${update.phase}`);
-      if (update.phase === "client.ready") markConnected();
+      // create() resolves just after this phase. Publish "connected" once, so a
+      // duplicate phase update cannot erase the assistant diagnostic below.
+      if (update.phase === "client.ready") {
+        if (initialLoad) return;
+        markConnected();
+        void report(env, sessionId, { status: "connected", qr: null, error: null, connected: true });
+        return;
+      }
       if (update.phase === "auth.qr") state.connected = false;
       if (update.phase === "error" && update.detail) state.error = redact(update.detail).slice(0, 300);
       const note = update.phase === "error" ? state.error : `Phase ${update.phase}`;
       void report(env, sessionId, {
-        status: update.phase === "client.ready" ? "connected" : update.phase === "error" ? "error" : update.phase === "auth.qr" ? "qr" : "starting",
+        status: update.phase === "error" ? "error" : update.phase === "auth.qr" ? "qr" : "starting",
         qr: state.qr,
         error: note,
-        connected: update.phase === "client.ready",
+        connected: false,
       });
     },
     async qr(payload) {
@@ -79,11 +88,18 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
       ...(inDocker ? { inDocker: true } : {}),
     }));
     const client = await started;
+    initialLoad = false;
     markConnected();
-    await Promise.all([
-      report(env, sessionId, { status: "connected", qr: null, error: null, connected: true }),
-      attachLiveAssistant(client, env, sessionId).catch(() => console.warn("openwa:assistant-listener-failed")),
-    ]);
+    const connected = report(env, sessionId, { status: "connected", qr: null, error: null, connected: true });
+    const diagnostic = (result: AssistantReport) => {
+      void connected.then(() => reportAssistant(env, sessionId, result))
+        .catch(() => console.warn("openwa:assistant-report-failed"));
+    };
+    await attachLiveAssistant(client, env, sessionId, fetch, diagnostic).catch(() => {
+      console.warn("openwa:assistant-listener-failed");
+      diagnostic({ error: "Échec de l’écoute des événements OpenWA." });
+    });
+    await connected;
   } catch (caught) {
     const message = redact(caught instanceof Error ? caught.message : "La session OpenWA n'a pas démarré").slice(0, 300);
     state.connected = false;
@@ -98,6 +114,22 @@ function markConnected() {
   state.qr = null;
   state.label = "Connecté";
   state.error = null;
+}
+
+async function reportAssistant(env: Record<string, string | undefined>, sessionId: string, result: AssistantReport) {
+  const url = (env["SUPABASE_URL"] || env["VITE_SUPABASE_URL"])?.trim().replace(/\/+$/, "");
+  const key = env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  if (!url || !key) return;
+  const response = await fetch(`${url}/rest/v1/whatsapp_sessions?session_id=eq.${encodeURIComponent(sessionId)}&status=eq.connected`, {
+    method: "PATCH",
+    headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json", Prefer: "return=minimal" },
+    signal: AbortSignal.timeout(5_000),
+    body: JSON.stringify({
+      process_ref: `openwa=${deploymentRevision(env)} engine=${result.engine ?? "unavailable"}`,
+      last_error: result.error,
+    }),
+  });
+  if (!response.ok) console.warn(`openwa:assistant-report-failed HTTP ${response.status}`);
 }
 
 async function qrImage(value: string): Promise<string | null> {
@@ -116,7 +148,7 @@ async function report(
   sessionId: string,
   patch: { status: string; qr: string | null; error: string | null; connected: boolean },
 ) {
-  const url = (env["SUPABASE_URL"] || env["VITE_SUPABASE_URL"])?.replace(/\/$/, "");
+  const url = (env["SUPABASE_URL"] || env["VITE_SUPABASE_URL"])?.trim().replace(/\/+$/, "");
   const key = env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
   if (!url || !key) return;
   const headers = {
@@ -133,6 +165,7 @@ async function report(
     signal: AbortSignal.timeout(5_000),
     body: JSON.stringify({
       status: patch.status,
+      process_ref: `openwa=${deploymentRevision(env)}`,
       qr_text: patch.qr,
       qr_expires_at: expires,
       last_error: patch.error,

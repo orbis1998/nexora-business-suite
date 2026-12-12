@@ -18,9 +18,21 @@ export function assertPublicHealth(body: object): void {
   }
 }
 
-export function listenHost(env: { HOST?: string | undefined; RAILWAY_ENVIRONMENT?: string | undefined }): string {
-  const host = env.HOST?.trim();
+type ServiceEnv = Record<string, string | undefined>;
+
+export function isRailway(env: ServiceEnv): boolean {
+  return Boolean(env["RAILWAY_ENVIRONMENT_ID"] || env["RAILWAY_ENVIRONMENT_NAME"] ||
+    env["RAILWAY_PROJECT_ID"] || env["RAILWAY_SERVICE_ID"] || env["RAILWAY_ENVIRONMENT"]);
+}
+
+export function deploymentRevision(env: ServiceEnv): string {
+  const sha = env["RAILWAY_GIT_COMMIT_SHA"]?.trim();
+  return sha && /^[0-9a-f]{7,40}$/i.test(sha) ? sha.slice(0, 8) : "unknown";
+}
+
+export function listenHost(env: ServiceEnv): string {
+  const host = env["HOST"]?.trim();
   if (host) return host;
-  if (env.RAILWAY_ENVIRONMENT) return "0.0.0.0";
+  if (isRailway(env)) return "0.0.0.0";
   return "127.0.0.1";
 }

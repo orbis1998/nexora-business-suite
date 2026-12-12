@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { bearerToken, tokenMatches } from "./auth.ts";
-import { publicHealth } from "./health.ts";
+import { deploymentRevision, publicHealth } from "./health.ts";
 
 export function writeJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -33,6 +33,8 @@ export function startService(options: {
     writeJson(res, 404, { error: "Introuvable" });
   });
   server.listen(options.port, options.host, () => {
-    console.log(`${options.name} ${options.host}:${options.port}`);
+    const address = server.address();
+    const port = address && typeof address !== "string" ? address.port : options.port;
+    console.log(`${options.name} host=${options.host} port=${port} git=${deploymentRevision(process.env)}`);
   });
 }
