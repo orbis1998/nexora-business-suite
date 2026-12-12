@@ -1,8 +1,9 @@
 FROM node:22-bookworm-slim
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends chromium ffmpeg ca-certificates fonts-liberation \
+  && apt-get install -y --no-install-recommends chromium ffmpeg zstd ca-certificates fonts-liberation \
   && chromium --version \
+  && zstd --version \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

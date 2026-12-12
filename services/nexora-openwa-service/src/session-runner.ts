@@ -41,13 +41,22 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
   const wa = await import("@open-wa/wa-automate");
   wa.setCliOutputSink({
     write(entry) {
-      if (entry.level === "error") console.error(redact(entry.message));
+      const message = redact(entry.message);
+      if (message.length > 300) return;
+      console.error(`openwa:${entry.level}:${message}`);
     },
     status(update) {
-      console.log(`openwa:${update.phase}`);
+      console.error(`openwa:${update.phase}`);
       if (update.phase === "client.ready") markConnected();
       if (update.phase === "auth.qr") state.connected = false;
       if (update.phase === "error" && update.detail) state.error = redact(update.detail).slice(0, 300);
+      const note = update.phase === "error" ? state.error : `Phase ${update.phase}`;
+      void report(env, sessionId, {
+        status: update.phase === "client.ready" ? "connected" : update.phase === "error" ? "error" : update.phase === "auth.qr" ? "qr" : "starting",
+        qr: state.qr,
+        error: note,
+        connected: update.phase === "client.ready",
+      });
     },
     async qr(payload) {
       if (payload.sessionId && payload.sessionId !== sessionId) return;
@@ -56,7 +65,7 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
       state.qr = image;
       state.connected = false;
       state.label = "Non connecté";
-      console.log("openwa:qr");
+      console.error("openwa:qr");
       await report(env, sessionId, { status: "qr", qr: image, error: null, connected: false });
     },
   });
