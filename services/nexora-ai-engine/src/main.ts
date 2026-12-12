@@ -162,6 +162,7 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
       },
     });
     console.info(`engine:whatsapp-text ${reply.error ? "provider-failed" : "ready"}`);
+    if (reply.error) console.warn(`engine:whatsapp-text provider-error model=${reply.model} ${reply.error.replace(/\s+/g, " ").slice(0, 300)}`);
     writeJson(res, reply.error ? 502 : 200, { configured: reply.configured, text: reply.text, model: reply.model, usage: reply.usage });
   } catch {
     console.warn(`engine:whatsapp-text ${stage}-failed`);
