@@ -8,7 +8,7 @@ export type OpenWaCreateOptions = {
   sessionId: string;
   sessionDataPath: string;
   headless: true;
-  qrLogSkip: true;
+  qrLogSkip: false;
   deleteSessionDataOnLogout: false;
   skipSessionSave: false;
   licenseKey?: string;
@@ -33,7 +33,8 @@ export function buildOpenWaCreateOptions(input: {
     sessionId,
     sessionDataPath,
     headless: true,
-    qrLogSkip: true,
+    // OpenWA 5.15.1 drops the QR callback when this flag is true. The sink keeps the image out of the logs.
+    qrLogSkip: false,
     deleteSessionDataOnLogout: false,
     skipSessionSave: false,
   };

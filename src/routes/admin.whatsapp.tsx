@@ -14,15 +14,26 @@ function CentralWhatsappPage() {
   const [phone, setPhone] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  async function load() {
+  async function load(replacePhone = false) {
     const next = await fetchCentralWhatsapp();
     setStatus(next);
-    setPhone(next.phone ?? "");
+    setPhone((current) => replacePhone || current === "" ? (next.phone ?? "") : current);
   }
 
   useEffect(() => {
     if (!access?.isAdmin) return;
-    void load().catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Chargement impossible"));
+    let alive = true;
+    const tick = () => {
+      void load().catch((caught: unknown) => {
+        if (alive) setError(caught instanceof Error ? caught.message : "Chargement impossible");
+      });
+    };
+    tick();
+    const timer = window.setInterval(tick, 5000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
   }, [access?.isAdmin]);
 
   if (!access?.isAdmin) return <Panel><p className="text-sm">Accès réservé à l'administration.</p></Panel>;
@@ -31,7 +42,7 @@ function CentralWhatsappPage() {
     try {
       await fetchRpc("save_central_phone", { p_phone: phone });
       toast.success("Numéro enregistré. La session reste non connectée.");
-      await load();
+      await load(true);
     } catch (caught) {
       toast.error(caught instanceof Error ? caught.message : "Enregistrement impossible");
     }
@@ -81,7 +92,7 @@ function CentralWhatsappPage() {
           ) : status?.qr ? (
             <p className="mt-3 break-all text-xs">{status.qr}</p>
           ) : (
-            <p className="mt-3 text-sm text-muted-foreground">Le QR apparaîtra ici lorsque le service OpenWA aura démarré une connexion. Aucun code n'est affiché tant que ce n'est pas le cas.</p>
+            <p className="mt-3 text-sm text-muted-foreground">Le QR apparaîtra ici lorsque OpenWA en émet un. Il n'existe pas d'autre adresse : le conteneur n'ouvre pas de tableau de bord. Cette page se rafraîchit toute seule.</p>
           )}
           <p className="mt-4 text-sm text-muted-foreground">Moteur IA : les réglages sont dans Assistant. Le worker Redis n'est pas démarré.</p>
         </Panel>

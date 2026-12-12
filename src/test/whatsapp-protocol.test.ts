@@ -49,7 +49,7 @@ describe("OpenWA session boundary", () => {
       licenseKey: "secret-not-for-git",
     });
     expect(options.headless).toBe(true);
-    expect(options.qrLogSkip).toBe(true);
+    expect(options.qrLogSkip).toBe(false);
     expect(options.licenseKey).toBe("secret-not-for-git");
     const docker = buildOpenWaCreateOptions({
       sessionId: "nx1234567890abcdef",
@@ -61,7 +61,7 @@ describe("OpenWA session boundary", () => {
     expect(docker.inDocker).toBe(true);
     expect(docker.chromiumArgs).toContain("--no-sandbox");
     expect(docker.executablePath).toBe("/usr/bin/chromium");
-    expect(docker.qrLogSkip).toBe(true);
+    expect(docker.qrLogSkip).toBe(false);
     expect(options.deleteSessionDataOnLogout).toBe(false);
     expect(options.sessionDataPath).toBe("/data");
     const health = publicHealth("nexora-openwa");

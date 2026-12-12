@@ -56,6 +56,7 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
       state.qr = image;
       state.connected = false;
       state.label = "Non connecté";
+      console.log("openwa:qr");
       await report(env, sessionId, { status: "qr", qr: image, error: null, connected: false });
     },
   });
@@ -112,7 +113,7 @@ async function report(
     Prefer: "return=minimal",
   };
   const when = patch.connected ? new Date().toISOString() : null;
-  const expires = patch.qr ? new Date(Date.now() + 45_000).toISOString() : null;
+  const expires = patch.qr ? new Date(Date.now() + 90_000).toISOString() : null;
   await fetch(`${url}/rest/v1/whatsapp_sessions?session_id=eq.${encodeURIComponent(sessionId)}`, {
     method: "PATCH",
     headers,
@@ -123,7 +124,9 @@ async function report(
       last_error: patch.error,
       connected_at: when,
     }),
-  }).catch(() => undefined);
+  }).then((response) => {
+    if (!response.ok) console.error(`openwa:session-update ${response.status}`);
+  }).catch(() => console.error("openwa:session-update failed"));
   await fetch(`${url}/rest/v1/whatsapp_accounts?session_id=eq.${encodeURIComponent(sessionId)}&scope=eq.central`, {
     method: "PATCH",
     headers,
@@ -131,7 +134,9 @@ async function report(
       status: patch.connected ? "connected" : patch.status === "error" ? "error" : "disconnected",
       connected_at: when,
     }),
-  }).catch(() => undefined);
+  }).then((response) => {
+    if (!response.ok) console.error(`openwa:account-update ${response.status}`);
+  }).catch(() => console.error("openwa:account-update failed"));
 }
 
 export function redact(text: string) {
