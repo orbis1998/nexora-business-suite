@@ -38,6 +38,7 @@ export function redactSecrets(text: string) {
 export async function mintRealtimeClientSecret(input: {
   apiKey: string | undefined;
   fetchImpl?: typeof fetch;
+  model?: string;
 }): Promise<CallSecret> {
   const apiKey = input.apiKey?.trim();
   if (!apiKey) return { configured: false, error: "L'intégration d'appel est en attente de configuration." };
@@ -50,7 +51,8 @@ export async function mintRealtimeClientSecret(input: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({ session: realtimeCallSession }),
+      // The server-to-server bridge negotiates audio after opening its socket.
+      body: JSON.stringify({ session: input.model ? { type: "realtime", model: input.model } : realtimeCallSession }),
       signal: AbortSignal.timeout(30_000),
     });
   } catch (caught) {

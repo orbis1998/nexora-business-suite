@@ -81,7 +81,8 @@ function AssistantPage() {
       {settings ? (
         <form className="grid gap-4" onSubmit={(event) => void save(event)}>
           <Panel className="grid gap-3">
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.enabled} onChange={(event) => setSettings({ ...settings, enabled: event.target.checked })} /> Activer l'assistant dans les réglages</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.enabled} onChange={(event) => setSettings({ ...settings, enabled: event.target.checked })} /> Autoriser les réponses automatiques sur le WhatsApp central</label>
+            <p className="text-sm text-muted-foreground">La session OpenWA doit être connectée. Les appels nécessitent que le compte et la licence autorisent l’audio.</p>
             <label className="grid gap-1 text-sm">Instructions
               <textarea className={fieldClass} rows={6} value={settings.instructions} onChange={(event) => setSettings({ ...settings, instructions: event.target.value })} />
             </label>

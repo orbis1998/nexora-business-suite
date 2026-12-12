@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { buildOpenWaCreateOptions } from "../../../packages/nexora-protocol/src/openwa-options.ts";
+import { attachLiveAssistant } from "./live-assistant.ts";
 
 const QRCode = createRequire(import.meta.url)("qrcode") as {
   toDataURL: (value: string, options: { margin: number; width: number }) => Promise<string>;
@@ -77,9 +78,10 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
       ...(executablePath ? { executablePath } : {}),
       ...(inDocker ? { inDocker: true } : {}),
     }));
-    await started;
+    const client = await started;
     markConnected();
     await report(env, sessionId, { status: "connected", qr: null, error: null, connected: true });
+    await attachLiveAssistant(client, env, sessionId).catch(() => console.warn("openwa:assistant-listener-failed"));
   } catch (caught) {
     const message = redact(caught instanceof Error ? caught.message : "La session OpenWA n'a pas démarré").slice(0, 300);
     state.connected = false;

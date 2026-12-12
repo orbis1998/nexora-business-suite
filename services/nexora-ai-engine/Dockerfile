@@ -8,5 +8,6 @@ WORKDIR /app
 COPY packages/nexora-protocol ./packages/nexora-protocol
 COPY services/nexora-ai-engine/src ./services/nexora-ai-engine/src
 
-ENV HOST=0.0.0.0
+ENV HOST=::
+ENV PORT=8788
 CMD ["node", "--experimental-strip-types", "services/nexora-ai-engine/src/main.ts"]
