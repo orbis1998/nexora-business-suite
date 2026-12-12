@@ -10,13 +10,43 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AdminRouteImport } from './routes/admin'
+import { Route as ConnexionRouteImport } from './routes/connexion'
 import { Route as DashboardRouteImport } from './routes/dashboard'
+import { Route as EspaceRouteImport } from './routes/espace'
+import { Route as InscriptionRouteImport } from './routes/inscription'
+import { Route as AdminIndexRouteImport } from './routes/admin.index'
+import { Route as AdminAbonnementsRouteImport } from './routes/admin.abonnements'
+import { Route as AdminAssistantRouteImport } from './routes/admin.assistant'
+import { Route as AdminClientsRouteImport } from './routes/admin.clients'
+import { Route as AdminCommandesRouteImport } from './routes/admin.commandes'
+import { Route as AdminConversationsRouteImport } from './routes/admin.conversations'
+import { Route as AdminEtablissementsRouteImport } from './routes/admin.etablissements'
+import { Route as AdminOperateursRouteImport } from './routes/admin.operateurs'
+import { Route as AdminParametresRouteImport } from './routes/admin.parametres'
+import { Route as AdminReservationsRouteImport } from './routes/admin.reservations'
+import { Route as AdminWhatsappRouteImport } from './routes/admin.whatsapp'
 import { Route as DashboardIndexRouteImport } from './routes/dashboard.index'
+import { Route as DashboardAbonnementRouteImport } from './routes/dashboard.abonnement'
+import { Route as DashboardConversationsRouteImport } from './routes/dashboard.conversations'
 import { Route as DashboardOnboardingRouteImport } from './routes/dashboard.onboarding'
+import { Route as DashboardStatistiquesRouteImport } from './routes/dashboard.statistiques'
+import { Route as DashboardWhatsappRouteImport } from './routes/dashboard.whatsapp'
+import { Route as EtablissementIdRouteImport } from './routes/etablissement.$id'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminRoute = AdminRouteImport.update({
+  id: '/admin',
+  path: '/admin',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ConnexionRoute = ConnexionRouteImport.update({
+  id: '/connexion',
+  path: '/connexion',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DashboardRoute = DashboardRouteImport.update({
@@ -24,9 +54,84 @@ const DashboardRoute = DashboardRouteImport.update({
   path: '/dashboard',
   getParentRoute: () => rootRouteImport,
 } as any)
+const EspaceRoute = EspaceRouteImport.update({
+  id: '/espace',
+  path: '/espace',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InscriptionRoute = InscriptionRouteImport.update({
+  id: '/inscription',
+  path: '/inscription',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminIndexRoute = AdminIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminAbonnementsRoute = AdminAbonnementsRouteImport.update({
+  id: '/abonnements',
+  path: '/abonnements',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminAssistantRoute = AdminAssistantRouteImport.update({
+  id: '/assistant',
+  path: '/assistant',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminClientsRoute = AdminClientsRouteImport.update({
+  id: '/clients',
+  path: '/clients',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminCommandesRoute = AdminCommandesRouteImport.update({
+  id: '/commandes',
+  path: '/commandes',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminConversationsRoute = AdminConversationsRouteImport.update({
+  id: '/conversations',
+  path: '/conversations',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminEtablissementsRoute = AdminEtablissementsRouteImport.update({
+  id: '/etablissements',
+  path: '/etablissements',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminOperateursRoute = AdminOperateursRouteImport.update({
+  id: '/operateurs',
+  path: '/operateurs',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminParametresRoute = AdminParametresRouteImport.update({
+  id: '/parametres',
+  path: '/parametres',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminReservationsRoute = AdminReservationsRouteImport.update({
+  id: '/reservations',
+  path: '/reservations',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminWhatsappRoute = AdminWhatsappRouteImport.update({
+  id: '/whatsapp',
+  path: '/whatsapp',
+  getParentRoute: () => AdminRoute,
+} as any)
 const DashboardIndexRoute = DashboardIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => DashboardRoute,
+} as any)
+const DashboardAbonnementRoute = DashboardAbonnementRouteImport.update({
+  id: '/abonnement',
+  path: '/abonnement',
+  getParentRoute: () => DashboardRoute,
+} as any)
+const DashboardConversationsRoute = DashboardConversationsRouteImport.update({
+  id: '/conversations',
+  path: '/conversations',
   getParentRoute: () => DashboardRoute,
 } as any)
 const DashboardOnboardingRoute = DashboardOnboardingRouteImport.update({
@@ -34,36 +139,186 @@ const DashboardOnboardingRoute = DashboardOnboardingRouteImport.update({
   path: '/onboarding',
   getParentRoute: () => DashboardRoute,
 } as any)
+const DashboardStatistiquesRoute = DashboardStatistiquesRouteImport.update({
+  id: '/statistiques',
+  path: '/statistiques',
+  getParentRoute: () => DashboardRoute,
+} as any)
+const DashboardWhatsappRoute = DashboardWhatsappRouteImport.update({
+  id: '/whatsapp',
+  path: '/whatsapp',
+  getParentRoute: () => DashboardRoute,
+} as any)
+const EtablissementIdRoute = EtablissementIdRouteImport.update({
+  id: '/etablissement/$id',
+  path: '/etablissement/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/admin': typeof AdminRouteWithChildren
+  '/connexion': typeof ConnexionRoute
   '/dashboard': typeof DashboardRouteWithChildren
+  '/espace': typeof EspaceRoute
+  '/inscription': typeof InscriptionRoute
+  '/admin/abonnements': typeof AdminAbonnementsRoute
+  '/admin/assistant': typeof AdminAssistantRoute
+  '/admin/clients': typeof AdminClientsRoute
+  '/admin/commandes': typeof AdminCommandesRoute
+  '/admin/conversations': typeof AdminConversationsRoute
+  '/admin/etablissements': typeof AdminEtablissementsRoute
+  '/admin/operateurs': typeof AdminOperateursRoute
+  '/admin/parametres': typeof AdminParametresRoute
+  '/admin/reservations': typeof AdminReservationsRoute
+  '/admin/whatsapp': typeof AdminWhatsappRoute
+  '/dashboard/abonnement': typeof DashboardAbonnementRoute
+  '/dashboard/conversations': typeof DashboardConversationsRoute
   '/dashboard/onboarding': typeof DashboardOnboardingRoute
+  '/dashboard/statistiques': typeof DashboardStatistiquesRoute
+  '/dashboard/whatsapp': typeof DashboardWhatsappRoute
+  '/etablissement/$id': typeof EtablissementIdRoute
+  '/admin/': typeof AdminIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/connexion': typeof ConnexionRoute
+  '/espace': typeof EspaceRoute
+  '/inscription': typeof InscriptionRoute
+  '/admin/abonnements': typeof AdminAbonnementsRoute
+  '/admin/assistant': typeof AdminAssistantRoute
+  '/admin/clients': typeof AdminClientsRoute
+  '/admin/commandes': typeof AdminCommandesRoute
+  '/admin/conversations': typeof AdminConversationsRoute
+  '/admin/etablissements': typeof AdminEtablissementsRoute
+  '/admin/operateurs': typeof AdminOperateursRoute
+  '/admin/parametres': typeof AdminParametresRoute
+  '/admin/reservations': typeof AdminReservationsRoute
+  '/admin/whatsapp': typeof AdminWhatsappRoute
+  '/dashboard/abonnement': typeof DashboardAbonnementRoute
+  '/dashboard/conversations': typeof DashboardConversationsRoute
   '/dashboard/onboarding': typeof DashboardOnboardingRoute
+  '/dashboard/statistiques': typeof DashboardStatistiquesRoute
+  '/dashboard/whatsapp': typeof DashboardWhatsappRoute
+  '/etablissement/$id': typeof EtablissementIdRoute
+  '/admin': typeof AdminIndexRoute
   '/dashboard': typeof DashboardIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/admin': typeof AdminRouteWithChildren
+  '/connexion': typeof ConnexionRoute
   '/dashboard': typeof DashboardRouteWithChildren
+  '/espace': typeof EspaceRoute
+  '/inscription': typeof InscriptionRoute
+  '/admin/abonnements': typeof AdminAbonnementsRoute
+  '/admin/assistant': typeof AdminAssistantRoute
+  '/admin/clients': typeof AdminClientsRoute
+  '/admin/commandes': typeof AdminCommandesRoute
+  '/admin/conversations': typeof AdminConversationsRoute
+  '/admin/etablissements': typeof AdminEtablissementsRoute
+  '/admin/operateurs': typeof AdminOperateursRoute
+  '/admin/parametres': typeof AdminParametresRoute
+  '/admin/reservations': typeof AdminReservationsRoute
+  '/admin/whatsapp': typeof AdminWhatsappRoute
+  '/dashboard/abonnement': typeof DashboardAbonnementRoute
+  '/dashboard/conversations': typeof DashboardConversationsRoute
   '/dashboard/onboarding': typeof DashboardOnboardingRoute
+  '/dashboard/statistiques': typeof DashboardStatistiquesRoute
+  '/dashboard/whatsapp': typeof DashboardWhatsappRoute
+  '/etablissement/$id': typeof EtablissementIdRoute
+  '/admin/': typeof AdminIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/dashboard' | '/dashboard/onboarding' | '/dashboard/'
+  fullPaths:
+    | '/'
+    | '/admin'
+    | '/connexion'
+    | '/dashboard'
+    | '/espace'
+    | '/inscription'
+    | '/admin/abonnements'
+    | '/admin/assistant'
+    | '/admin/clients'
+    | '/admin/commandes'
+    | '/admin/conversations'
+    | '/admin/etablissements'
+    | '/admin/operateurs'
+    | '/admin/parametres'
+    | '/admin/reservations'
+    | '/admin/whatsapp'
+    | '/dashboard/abonnement'
+    | '/dashboard/conversations'
+    | '/dashboard/onboarding'
+    | '/dashboard/statistiques'
+    | '/dashboard/whatsapp'
+    | '/etablissement/$id'
+    | '/admin/'
+    | '/dashboard/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/dashboard/onboarding' | '/dashboard'
-  id: '__root__' | '/' | '/dashboard' | '/dashboard/onboarding' | '/dashboard/'
+  to:
+    | '/'
+    | '/connexion'
+    | '/espace'
+    | '/inscription'
+    | '/admin/abonnements'
+    | '/admin/assistant'
+    | '/admin/clients'
+    | '/admin/commandes'
+    | '/admin/conversations'
+    | '/admin/etablissements'
+    | '/admin/operateurs'
+    | '/admin/parametres'
+    | '/admin/reservations'
+    | '/admin/whatsapp'
+    | '/dashboard/abonnement'
+    | '/dashboard/conversations'
+    | '/dashboard/onboarding'
+    | '/dashboard/statistiques'
+    | '/dashboard/whatsapp'
+    | '/etablissement/$id'
+    | '/admin'
+    | '/dashboard'
+  id:
+    | '__root__'
+    | '/'
+    | '/admin'
+    | '/connexion'
+    | '/dashboard'
+    | '/espace'
+    | '/inscription'
+    | '/admin/abonnements'
+    | '/admin/assistant'
+    | '/admin/clients'
+    | '/admin/commandes'
+    | '/admin/conversations'
+    | '/admin/etablissements'
+    | '/admin/operateurs'
+    | '/admin/parametres'
+    | '/admin/reservations'
+    | '/admin/whatsapp'
+    | '/dashboard/abonnement'
+    | '/dashboard/conversations'
+    | '/dashboard/onboarding'
+    | '/dashboard/statistiques'
+    | '/dashboard/whatsapp'
+    | '/etablissement/$id'
+    | '/admin/'
+    | '/dashboard/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AdminRoute: typeof AdminRouteWithChildren
+  ConnexionRoute: typeof ConnexionRoute
   DashboardRoute: typeof DashboardRouteWithChildren
+  EspaceRoute: typeof EspaceRoute
+  InscriptionRoute: typeof InscriptionRoute
+  EtablissementIdRoute: typeof EtablissementIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -75,6 +330,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/admin': {
+      id: '/admin'
+      path: '/admin'
+      fullPath: '/admin'
+      preLoaderRoute: typeof AdminRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/connexion': {
+      id: '/connexion'
+      path: '/connexion'
+      fullPath: '/connexion'
+      preLoaderRoute: typeof ConnexionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/dashboard': {
       id: '/dashboard'
       path: '/dashboard'
@@ -82,11 +351,116 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/espace': {
+      id: '/espace'
+      path: '/espace'
+      fullPath: '/espace'
+      preLoaderRoute: typeof EspaceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/inscription': {
+      id: '/inscription'
+      path: '/inscription'
+      fullPath: '/inscription'
+      preLoaderRoute: typeof InscriptionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin/': {
+      id: '/admin/'
+      path: '/'
+      fullPath: '/admin/'
+      preLoaderRoute: typeof AdminIndexRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/abonnements': {
+      id: '/admin/abonnements'
+      path: '/abonnements'
+      fullPath: '/admin/abonnements'
+      preLoaderRoute: typeof AdminAbonnementsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/assistant': {
+      id: '/admin/assistant'
+      path: '/assistant'
+      fullPath: '/admin/assistant'
+      preLoaderRoute: typeof AdminAssistantRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/clients': {
+      id: '/admin/clients'
+      path: '/clients'
+      fullPath: '/admin/clients'
+      preLoaderRoute: typeof AdminClientsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/commandes': {
+      id: '/admin/commandes'
+      path: '/commandes'
+      fullPath: '/admin/commandes'
+      preLoaderRoute: typeof AdminCommandesRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/conversations': {
+      id: '/admin/conversations'
+      path: '/conversations'
+      fullPath: '/admin/conversations'
+      preLoaderRoute: typeof AdminConversationsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/etablissements': {
+      id: '/admin/etablissements'
+      path: '/etablissements'
+      fullPath: '/admin/etablissements'
+      preLoaderRoute: typeof AdminEtablissementsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/operateurs': {
+      id: '/admin/operateurs'
+      path: '/operateurs'
+      fullPath: '/admin/operateurs'
+      preLoaderRoute: typeof AdminOperateursRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/parametres': {
+      id: '/admin/parametres'
+      path: '/parametres'
+      fullPath: '/admin/parametres'
+      preLoaderRoute: typeof AdminParametresRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/reservations': {
+      id: '/admin/reservations'
+      path: '/reservations'
+      fullPath: '/admin/reservations'
+      preLoaderRoute: typeof AdminReservationsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/whatsapp': {
+      id: '/admin/whatsapp'
+      path: '/whatsapp'
+      fullPath: '/admin/whatsapp'
+      preLoaderRoute: typeof AdminWhatsappRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/dashboard/': {
       id: '/dashboard/'
       path: '/'
       fullPath: '/dashboard/'
       preLoaderRoute: typeof DashboardIndexRouteImport
+      parentRoute: typeof DashboardRoute
+    }
+    '/dashboard/abonnement': {
+      id: '/dashboard/abonnement'
+      path: '/abonnement'
+      fullPath: '/dashboard/abonnement'
+      preLoaderRoute: typeof DashboardAbonnementRouteImport
+      parentRoute: typeof DashboardRoute
+    }
+    '/dashboard/conversations': {
+      id: '/dashboard/conversations'
+      path: '/conversations'
+      fullPath: '/dashboard/conversations'
+      preLoaderRoute: typeof DashboardConversationsRouteImport
       parentRoute: typeof DashboardRoute
     }
     '/dashboard/onboarding': {
@@ -96,16 +470,75 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardOnboardingRouteImport
       parentRoute: typeof DashboardRoute
     }
+    '/dashboard/statistiques': {
+      id: '/dashboard/statistiques'
+      path: '/statistiques'
+      fullPath: '/dashboard/statistiques'
+      preLoaderRoute: typeof DashboardStatistiquesRouteImport
+      parentRoute: typeof DashboardRoute
+    }
+    '/dashboard/whatsapp': {
+      id: '/dashboard/whatsapp'
+      path: '/whatsapp'
+      fullPath: '/dashboard/whatsapp'
+      preLoaderRoute: typeof DashboardWhatsappRouteImport
+      parentRoute: typeof DashboardRoute
+    }
+    '/etablissement/$id': {
+      id: '/etablissement/$id'
+      path: '/etablissement/$id'
+      fullPath: '/etablissement/$id'
+      preLoaderRoute: typeof EtablissementIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
+interface AdminRouteChildren {
+  AdminAbonnementsRoute: typeof AdminAbonnementsRoute
+  AdminAssistantRoute: typeof AdminAssistantRoute
+  AdminClientsRoute: typeof AdminClientsRoute
+  AdminCommandesRoute: typeof AdminCommandesRoute
+  AdminConversationsRoute: typeof AdminConversationsRoute
+  AdminEtablissementsRoute: typeof AdminEtablissementsRoute
+  AdminOperateursRoute: typeof AdminOperateursRoute
+  AdminParametresRoute: typeof AdminParametresRoute
+  AdminReservationsRoute: typeof AdminReservationsRoute
+  AdminWhatsappRoute: typeof AdminWhatsappRoute
+  AdminIndexRoute: typeof AdminIndexRoute
+}
+
+const AdminRouteChildren: AdminRouteChildren = {
+  AdminAbonnementsRoute: AdminAbonnementsRoute,
+  AdminAssistantRoute: AdminAssistantRoute,
+  AdminClientsRoute: AdminClientsRoute,
+  AdminCommandesRoute: AdminCommandesRoute,
+  AdminConversationsRoute: AdminConversationsRoute,
+  AdminEtablissementsRoute: AdminEtablissementsRoute,
+  AdminOperateursRoute: AdminOperateursRoute,
+  AdminParametresRoute: AdminParametresRoute,
+  AdminReservationsRoute: AdminReservationsRoute,
+  AdminWhatsappRoute: AdminWhatsappRoute,
+  AdminIndexRoute: AdminIndexRoute,
+}
+
+const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
+
 interface DashboardRouteChildren {
+  DashboardAbonnementRoute: typeof DashboardAbonnementRoute
+  DashboardConversationsRoute: typeof DashboardConversationsRoute
   DashboardOnboardingRoute: typeof DashboardOnboardingRoute
+  DashboardStatistiquesRoute: typeof DashboardStatistiquesRoute
+  DashboardWhatsappRoute: typeof DashboardWhatsappRoute
   DashboardIndexRoute: typeof DashboardIndexRoute
 }
 
 const DashboardRouteChildren: DashboardRouteChildren = {
+  DashboardAbonnementRoute: DashboardAbonnementRoute,
+  DashboardConversationsRoute: DashboardConversationsRoute,
   DashboardOnboardingRoute: DashboardOnboardingRoute,
+  DashboardStatistiquesRoute: DashboardStatistiquesRoute,
+  DashboardWhatsappRoute: DashboardWhatsappRoute,
   DashboardIndexRoute: DashboardIndexRoute,
 }
 
@@ -115,7 +548,12 @@ const DashboardRouteWithChildren = DashboardRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AdminRoute: AdminRouteWithChildren,
+  ConnexionRoute: ConnexionRoute,
   DashboardRoute: DashboardRouteWithChildren,
+  EspaceRoute: EspaceRoute,
+  InscriptionRoute: InscriptionRoute,
+  EtablissementIdRoute: EtablissementIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

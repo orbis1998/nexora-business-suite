@@ -1,7 +1,7 @@
 import type { Row } from "./types";
 
-// Availability is decided by deterministic rules on registered records — never by the AI.
-// In production this runs server-side against the database.
+// Pure date rules used as the specification for the SQL booking functions.
+// A reservation is accepted only when the corresponding SQL function accepts it.
 export type CheckResult = { ok: true } | { ok: false; reason: string };
 
 const ACTIVE = (r: Row) => !["Annulée", "Refusée", "Terminée", "Départ effectué"].includes(String(r["statut"] ?? ""));

@@ -8,6 +8,9 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+.env
+.env.*
+!.env.example
 dist
 dist-ssr
 .output
@@ -15,6 +18,10 @@ dist-ssr
 .tanstack/**
 .nitro
 *.local
+
+.open-wa/
+*.data.json
+services/nexora-openwa-service/data/
 
 # Wrangler / Cloudflare
 .wrangler/
