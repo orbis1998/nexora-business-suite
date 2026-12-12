@@ -1,5 +1,6 @@
 [build]
-builder = "NIXPACKS"
+builder = "DOCKERFILE"
+dockerfilePath = "services/nexora-ai-engine/Dockerfile"
 
 [deploy]
 startCommand = "node --experimental-strip-types services/nexora-ai-engine/src/main.ts"
