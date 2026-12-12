@@ -13,14 +13,18 @@ type TextClient = {
   onMessage(cb: (message: Incoming) => void): { active: boolean };
   onAnyMessage?(cb: (message: Incoming) => void): { active: boolean };
   sendText(chat: string, text: string): Promise<string>;
+  decryptMedia?(message: Incoming): Promise<string>;
+  sendPtt?(chat: string, file: string): Promise<string>;
 };
 type EngineStatus = { text: boolean; voice: boolean; catalog: boolean; revision?: string };
 export type AssistantReport = { error: string | null; engine?: string };
 export type LiveContext = { enabled: boolean; instructions: string; previous_reply: string | null; daily_limit: number | null; tokens_used: number };
 export type LiveReply = { configured: boolean; text: string; model: string | null; usage: { input_tokens: number; output_tokens: number } | null };
+export type VoiceNoteReply = LiveReply & { transcript?: string; audio?: string | null };
 export type LiveBackend = {
   context(conversation?: string, chat?: string): Promise<LiveContext | null>;
   reply(message: string, context: LiveContext): Promise<LiveReply>;
+  voiceNote?(audio: string, context: LiveContext): Promise<VoiceNoteReply>;
   callSecret(): Promise<{ clientSecret?: string }>;
   finish(conversation: string | null, id: string | null, reply: LiveReply): Promise<unknown>;
 };
@@ -88,6 +92,7 @@ export async function attachLiveAssistant(
     }),
     reply: (message, ctx) => ai("/whatsapp/reply", { message, instructions: ctx.instructions, previous: ctx.previous_reply }, 205_000),
     callSecret: () => ai("/whatsapp/call-secret", {}, 15_000),
+    voiceNote: (audio, ctx) => ai("/whatsapp/voice-note", { audio, instructions: ctx.instructions, previous: ctx.previous_reply }, 205_000),
     finish: (conversation, id, reply) => sql("central_finish_text", {
       p_conversation_id: conversation, p_message_id: id, p_body: reply.text, p_model: reply.model,
       p_input: reply.usage?.input_tokens ?? 0, p_output: reply.usage?.output_tokens ?? 0,
@@ -109,33 +114,65 @@ export async function attachLiveAssistant(
       if (source === "message") console.info("openwa:text-skipped non-direct");
       return;
     }
+    if (incoming.isNotification) {
+      if (source === "message") console.info("openwa:text-skipped non-text-or-missing-id");
+      return;
+    }
+    const voiceNote = incoming.type === "ptt" || incoming.type === "audio";
     const body = incoming.body || incoming.content;
     const text = typeof body === "string" ? body.trim().slice(0, 4000) : "";
-    if (!text || !id || incoming.isMedia || incoming.isNotification ||
-      (incoming.type !== undefined && incoming.type !== "chat" && incoming.type !== "text")) {
+    if (!id || (!voiceNote && (!text || incoming.isMedia ||
+      (incoming.type !== undefined && incoming.type !== "chat" && incoming.type !== "text")))) {
       if (source === "message") console.info("openwa:text-skipped non-text-or-missing-id");
       return;
     }
     if (processing.has(id)) return;
     processing.add(id);
-    console.info(`openwa:text-received source=${source}`);
+    console.info(`openwa:${voiceNote ? "voice-note" : "text"}-received source=${source}`);
     const pending = (queue.get(chat) ?? Promise.resolve()).then(async () => {
-      const conversation = await sql<string | null>("central_receive_text", { p_chat: chat, p_message_id: id, p_body: text });
+      let inboundBody = text;
+      let reply: LiveReply | VoiceNoteReply | null = null;
+      if (voiceNote) {
+        if (!engineConfigured || !client.decryptMedia || !backend.voiceNote) {
+          console.warn("openwa:voice-note-unavailable");
+          return;
+        }
+        const decrypted = await client.decryptMedia(incoming);
+        const audio = typeof decrypted === "string" && /^data:audio\/[a-z0-9.+-]+;base64,/i.test(decrypted)
+          ? decrypted
+          : typeof decrypted === "string" && /^[A-Za-z0-9+/]+=*$/.test(decrypted.slice(0, 80))
+            ? `data:audio/ogg;base64,${decrypted}`
+            : "";
+        if (!audio || audio.length > 6_000_000) {
+          console.warn("openwa:voice-note-decrypt-failed");
+          return;
+        }
+        const noteCtx = await backend.context(undefined, chat);
+        if (!canAnswer(noteCtx)) { console.info(`openwa:voice-note-paused ${assistantPauseReason(noteCtx)}`); return; }
+        reply = await backend.voiceNote(audio, noteCtx);
+        inboundBody = (reply.transcript || "").trim().slice(0, 4000) || "[note vocale]";
+      }
+      const conversation = await sql<string | null>("central_receive_text", { p_chat: chat, p_message_id: id, p_body: inboundBody });
       if (!conversation) { console.info("openwa:text-already-seen-or-session-ineligible"); return; }
       if (!engineConfigured) return;
       const ctx = await backend.context(conversation);
       if (!canAnswer(ctx)) { console.info(`openwa:text-paused ${assistantPauseReason(ctx)}`); return; }
-      const reply = await backend.reply(text, ctx);
+      if (!voiceNote) reply = await backend.reply(text, ctx);
       if (!reply?.configured || !reply.text?.trim()) { console.warn("openwa:text-empty-reply"); return; }
       let sentId: string | null = null;
       try {
         const latest = await backend.context(conversation);
         if (!canAnswer(latest)) { console.info(`openwa:text-paused ${assistantPauseReason(latest)}`); return; }
         try {
-          const result = await client.sendText(chat, reply.text.slice(0, 4000));
+          const audioOut = voiceNote && "audio" in reply ? reply.audio : null;
+          const result = audioOut && client.sendPtt
+            ? await client.sendPtt(chat, audioOut)
+            : await client.sendText(chat, reply.text.slice(0, 4000));
           if (typeof result === "string" && result.trim()) {
             sentId = result;
-            console.info("openwa:text-accepted");
+            console.info(audioOut && client.sendPtt ? "openwa:voice-note-accepted" : "openwa:text-accepted");
+          } else if (result === true) {
+            console.info(audioOut && client.sendPtt ? "openwa:voice-note-accepted" : "openwa:text-accepted");
           } else console.warn("openwa:text-send-not-confirmed");
         } catch (error) {
           const info = error as { code?: unknown; outcome?: string } | null;

@@ -1,10 +1,10 @@
-import { type IncomingMessage, type ServerResponse } from "node:http";
 import { AI_WAITING, assistantReadiness, listenHost, requireService, startService, writeJson } from "../../../packages/nexora-protocol/src/index.ts";
-import { deploymentRevision, isRailway } from "../../../packages/nexora-protocol/src/health.ts";
-import { mintRealtimeClientSecret } from "../../../packages/nexora-protocol/src/call.ts";
+import { mintRealtimeClientSecret, REALTIME_MODEL, redactSecrets } from "../../../packages/nexora-protocol/src/call.ts";
 import { answerEstablishmentSearch, conversationApiKey, fetchApprovedBusinesses, type ApprovedEstablishment } from "../../../packages/nexora-protocol/src/conversation.ts";
+import { deploymentRevision, isRailway } from "../../../packages/nexora-protocol/src/health.ts";
 import { replyWithAssistant } from "./provider.ts";
 import { groundedLiveReply } from "./live-reply.ts";
+import { type IncomingMessage, type ServerResponse } from "node:http";
 
 const token = process.env["NEXORA_INTERSERVICE_TOKEN"]?.trim();
 const railway = isRailway(process.env);
@@ -19,8 +19,7 @@ startService({
       if (!requireService(req, token)) {
         console.warn(`engine:whatsapp-status ${token ? "unauthorized" : "token-missing"}`);
         writeJson(res, 401, { error: "Authentification requise" });
-      }
-      else {
+      } else {
         const { supabaseUrl, anonKey } = supabaseRead();
         console.info("engine:whatsapp-status authenticated");
         writeJson(res, 200, {
@@ -28,6 +27,7 @@ startService({
           text: assistantReadiness(conversationApiKey(process.env)).configured,
           voice: Boolean(process.env["OPENAI_API_KEY"]?.trim()),
           catalog: Boolean(supabaseUrl?.trim() && anonKey?.trim()),
+          realtime_model: REALTIME_MODEL,
         });
       }
       return true;
@@ -35,6 +35,11 @@ startService({
     if (req.method === "POST" && url.pathname === "/whatsapp/reply") {
       if (!requireService(req, token)) writeJson(res, 401, { error: "Authentification requise" });
       else void liveReply(req, res);
+      return true;
+    }
+    if (req.method === "POST" && url.pathname === "/whatsapp/voice-note") {
+      if (!requireService(req, token)) writeJson(res, 401, { error: "Authentification requise" });
+      else void voiceNote(req, res);
       return true;
     }
     if (req.method === "POST" && (url.pathname === "/calls/session" || url.pathname === "/whatsapp/call-secret")) {
@@ -65,9 +70,10 @@ startService({
 
 async function openCall(res: ServerResponse, whatsapp: boolean) {
   const secret = await mintRealtimeClientSecret({
-    apiKey: process.env["OPENAI_API_KEY"], ...(whatsapp ? { model: "gpt-realtime" } : {}),
+    apiKey: process.env["OPENAI_API_KEY"],
+    ...(whatsapp ? { model: REALTIME_MODEL } : {}),
   });
-  if (whatsapp) console.info(`engine:whatsapp-call ${"clientSecret" in secret ? "ready" : secret.configured ? "provider-failed" : "key-missing"}`);
+  if (whatsapp) console.info(`engine:whatsapp-call ${"clientSecret" in secret ? "ready" : secret.configured ? "provider-failed" : "key-missing"} model=${REALTIME_MODEL}`);
   if ("clientSecret" in secret) writeJson(res, 200, secret);
   else writeJson(res, secret.configured ? 502 : whatsapp ? 503 : 200, whatsapp ? { error: "Realtime indisponible" } : secret);
 }
@@ -170,6 +176,109 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
+async function voiceNote(req: IncomingMessage, res: ServerResponse) {
+  const apiKey = process.env["OPENAI_API_KEY"]?.trim() || conversationApiKey(process.env);
+  if (!assistantReadiness(apiKey).configured || !apiKey) {
+    console.warn("engine:whatsapp-voice-note key-missing");
+    writeJson(res, 503, { configured: false });
+    return;
+  }
+  let stage = "request";
+  try {
+    const body = await readJson(req);
+    const audio = typeof body["audio"] === "string" ? body["audio"].trim() : "";
+    if (!/^data:audio\/[a-z0-9.+-]+;base64,/i.test(audio) || audio.length > 6_000_000) {
+      writeJson(res, 400, { error: "Audio invalide" });
+      return;
+    }
+    stage = "transcribe";
+    const transcript = await transcribeAudio(apiKey, audio);
+    if (!transcript) {
+      console.warn("engine:whatsapp-voice-note empty-transcript");
+      writeJson(res, 502, { configured: true, error: "Transcription vide" });
+      return;
+    }
+    stage = "reply";
+    const env = supabaseRead();
+    const reply = await groundedLiveReply({
+      apiKey: conversationApiKey(process.env) || apiKey,
+      message: transcript.slice(0, 900),
+      previous: typeof body["previous"] === "string" ? body["previous"] : "",
+      instructions: typeof body["instructions"] === "string" ? body["instructions"] : "",
+      catalog: await loadCatalog(transcript),
+      async loadDetails(rpc, id) {
+        if (!env.supabaseUrl || !env.anonKey) throw new Error("Registre indisponible");
+        const response = await fetch(`${env.supabaseUrl.replace(/\/$/, "")}/rest/v1/rpc/${rpc}`, {
+          method: "POST",
+          headers: { apikey: env.anonKey, Authorization: `Bearer ${env.anonKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ p_business_id: id }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) throw new Error("Offres indisponibles");
+        return await response.json() as Record<string, unknown>[];
+      },
+    });
+    if (reply.error || !reply.text?.trim()) {
+      console.warn("engine:whatsapp-voice-note provider-failed");
+      writeJson(res, 502, { configured: true, error: "Réponse NEXORA indisponible" });
+      return;
+    }
+    stage = "speech";
+    const spoken = await synthesizeSpeech(apiKey, reply.text.slice(0, 900));
+    console.info(`engine:whatsapp-voice-note ready audio=${Boolean(spoken)}`);
+    writeJson(res, 200, {
+      configured: true,
+      transcript,
+      text: reply.text,
+      model: reply.model,
+      usage: reply.usage,
+      audio: spoken,
+    });
+  } catch {
+    console.warn(`engine:whatsapp-voice-note ${stage}-failed`);
+    writeJson(res, 502, { error: "Note vocale indisponible" });
+  }
+}
+
+async function transcribeAudio(apiKey: string, dataUrl: string) {
+  const match = /^data:(audio\/[a-z0-9.+-]+);base64,(.+)$/i.exec(dataUrl);
+  if (!match?.[1] || !match[2]) return "";
+  const bytes = Buffer.from(match[2], "base64");
+  if (bytes.length < 64 || bytes.length > 4_500_000) return "";
+  const form = new FormData();
+  form.append("model", "gpt-4o-mini-transcribe");
+  form.append("file", new Blob([bytes], { type: match[1] }), "note.ogg");
+  form.append("language", "fr");
+  const response = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+    signal: AbortSignal.timeout(60_000),
+  });
+  const raw = await response.text();
+  if (!response.ok) throw new Error(redactSecrets(raw).slice(0, 200));
+  const payload = JSON.parse(raw) as { text?: string };
+  return typeof payload.text === "string" ? payload.text.trim() : "";
+}
+
+async function synthesizeSpeech(apiKey: string, text: string) {
+  const response = await fetch("https://api.openai.com/v1/audio/speech", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: "gpt-4o-mini-tts",
+      voice: "coral",
+      input: text.replace(/https:\/\/\S+/g, "").slice(0, 900),
+      response_format: "opus",
+    }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!response.ok) return null;
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length < 64 || bytes.length > 4_500_000) return null;
+  return `data:audio/ogg;codecs=opus;base64,${bytes.toString("base64")}`;
+}
+
 async function loadCatalog(query: string, category = ""): Promise<ApprovedEstablishment[]> {
   const env = supabaseRead();
   const keyword = await fetchApprovedBusinesses({ ...env, query, category });
@@ -195,7 +304,7 @@ function readBody(req: IncomingMessage): Promise<string> {
     let size = 0;
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size > 16_000) {
+      if (size > 6_500_000) {
         reject(new Error("Message trop long"));
         req.destroy();
         return;

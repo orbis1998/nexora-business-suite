@@ -1,11 +1,14 @@
 export const REALTIME_CLIENT_SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets";
+/** Current OpenAI Realtime model for WhatsApp calls and live audio. */
+export const REALTIME_MODEL = "gpt-realtime-2.1-mini";
 
 export const realtimeCallSession = {
   type: "realtime",
+  model: REALTIME_MODEL,
   audio: {
     input: {
       format: { type: "audio/pcm", rate: 24000 },
-      transcription: { model: "gpt-realtime-whisper" },
+      transcription: { model: "gpt-realtime-whisper", language: "fr" },
       noise_reduction: { type: "near_field" },
       turn_detection: {
         type: "server_vad",
@@ -43,6 +46,7 @@ export async function mintRealtimeClientSecret(input: {
   const apiKey = input.apiKey?.trim();
   if (!apiKey) return { configured: false, error: "L'intégration d'appel est en attente de configuration." };
   const fetchImpl = input.fetchImpl ?? fetch;
+  const model = input.model?.trim() || REALTIME_MODEL;
   let response: Response;
   try {
     response = await fetchImpl(REALTIME_CLIENT_SECRETS_URL, {
@@ -51,8 +55,8 @@ export async function mintRealtimeClientSecret(input: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
-      // The server-to-server bridge negotiates audio after opening its socket.
-      body: JSON.stringify({ session: input.model ? { type: "realtime", model: input.model } : realtimeCallSession }),
+      // Always send the full audio session. A model-only body breaks WhatsApp bridging.
+      body: JSON.stringify({ session: { ...realtimeCallSession, model } }),
       signal: AbortSignal.timeout(30_000),
     });
   } catch (caught) {

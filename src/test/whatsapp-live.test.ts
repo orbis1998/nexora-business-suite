@@ -194,7 +194,7 @@ describe("central WhatsApp live integration", () => {
       socket.emit("open");
       socket.emit("message", Buffer.from(JSON.stringify({ type: "session.updated" })));
       await vi.waitFor(() => expect(accept).toHaveBeenCalledOnce());
-      const { microphone, speaker } = accept.mock.calls[0]![0];
+      const [microphone, speaker] = accept.mock.calls[0] as [ReadableStream<Uint8Array>, WritableStream<Uint8Array>];
       await expect.poll(() => socket.send.mock.calls.some(([body]) => JSON.parse(body).type === "response.create")).toBe(true);
 
       const reader = microphone.getReader();
@@ -228,6 +228,48 @@ describe("central WhatsApp live integration", () => {
     expect(loadDetails).toHaveBeenCalledExactlyOnceWith("get_public_menu", "approved");
     expect(answer.text).toContain("Plat réel");
     expect(answer.text).not.toContain("9000");
+  });
+
+  it("answers a voice note with a PTT when the engine returns audio", async () => {
+    const calls: string[] = [];
+    const settings = { enabled: true, instructions: "", previous_reply: null, daily_limit: null, tokens_used: 0 };
+    const audio = "data:audio/ogg;base64,AAAA";
+    let receive: Parameters<Parameters<typeof attachLiveAssistant>[0]["onMessage"]>[0] = () => undefined;
+    const http = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      calls.push(path);
+      if (path.endsWith("central_receive_text")) {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ p_body: "Bonjour restaurant" });
+        return Response.json("conversation");
+      }
+      if (path.endsWith("central_assistant_context")) return Response.json(settings);
+      if (path.endsWith("/whatsapp/voice-note")) {
+        return Response.json({
+          configured: true, transcript: "Bonjour restaurant", text: "Voici une adresse",
+          model: "test", usage: { input_tokens: 2, output_tokens: 3 }, audio: "data:audio/ogg;codecs=opus;base64,AAAA",
+        });
+      }
+      if (path.endsWith("/whatsapp/status")) return Response.json({ text: true, voice: true, catalog: true });
+      if (path.endsWith("central_finish_text")) return Response.json(null);
+      throw new Error(`Unexpected ${path}`);
+    });
+    const sendPtt = vi.fn(async () => "ptt-id");
+    const sendText = vi.fn(async () => "text-id");
+    await attachLiveAssistant({
+      onMessage(cb) { receive = cb; return { active: true }; },
+      onCallState() {}, onIncomingCall() {},
+      sendText, sendPtt, decryptMedia: async () => audio,
+    }, {
+      SUPABASE_URL: "https://db.example.test", SUPABASE_SERVICE_ROLE_KEY: "test",
+      NEXORA_AI_ENGINE_URL: "http://engine.example.test", NEXORA_INTERSERVICE_TOKEN: "test",
+    }, "nx1234567890abcdef", http);
+    receive({
+      id: "voice-1", from: "123456789@lid", fromMe: false, type: "ptt", isMedia: true, body: undefined,
+    });
+    await vi.waitFor(() => expect(sendPtt).toHaveBeenCalledExactlyOnceWith("123456789@lid", "data:audio/ogg;codecs=opus;base64,AAAA"));
+    expect(sendText).not.toHaveBeenCalled();
+    expect(calls).toContain("/whatsapp/voice-note");
+    expect(calls).toContain("/rest/v1/rpc/central_finish_text");
   });
 
   it("preserves complete samples across arbitrary chunk boundaries", () => {

@@ -1,14 +1,23 @@
 import { createRequire } from "node:module";
+import { REALTIME_MODEL, realtimeCallSession } from "../../../packages/nexora-protocol/src/call.ts";
 import { assistantPauseReason, canAnswer, isDirectChat, safeCode, safeStage, type LiveBackend } from "./live-assistant.ts";
 
-type Snapshot = { id: string; generation: string; terminal: boolean; state?: string; endReason?: { code: string } | undefined; media?: { state: string } | undefined };
+type Snapshot = {
+  id: string; generation: string; terminal: boolean; state?: string;
+  endReason?: { code: string } | undefined; media?: { state: string } | undefined;
+};
 type IncomingCall = Snapshot & {
-  direction: "incoming" | "outgoing"; video: boolean; peer: string;
-  accept(media: { microphone: ReadableStream<Uint8Array>; speaker: WritableStream<Uint8Array>; camera: null; onMediaFailure: "end" }): Promise<{ ok: boolean; reason?: { code: string } }>;
+  direction: "incoming" | "outgoing"; video: boolean; peer: string | { _serialized?: string };
+  accept(
+    microphone: ReadableStream<Uint8Array> | Record<string, unknown>,
+    speaker?: WritableStream<Uint8Array> | null,
+    camera?: null,
+  ): Promise<{ ok: boolean; reason?: { code: string } }>;
   end(): Promise<unknown>;
 };
 export type VoiceClient = {
-  getLicenseFeatures?: () => Promise<{ status: string }>;
+  getCallCapabilities?: () => Promise<{ control: boolean; audio: boolean; video?: boolean }>;
+  getLicenseFeatures?: () => Promise<{ status: string; features?: Record<string, boolean> }>;
   onIncomingCall(cb: (call: IncomingCall) => void): unknown;
   onCallState(cb: (call: Snapshot) => void): unknown;
 };
@@ -21,10 +30,14 @@ type Socket = {
 const WebSocketClient = createRequire(import.meta.url)("ws") as new (
   url: string, options: { headers: Record<string, string>; handshakeTimeout: number; maxPayload: number },
 ) => Socket;
-const model = "gpt-realtime";
+const model = REALTIME_MODEL;
 const connectRealtime = (secret: string): Socket => new WebSocketClient(`wss://api.openai.com/v1/realtime?model=${model}`, {
   headers: { Authorization: `Bearer ${secret}` }, handshakeTimeout: 8_000, maxPayload: 512_000,
 });
+
+function peerId(peer: IncomingCall["peer"]): string | undefined {
+  return typeof peer === "string" ? peer : peer?._serialized;
+}
 
 // OpenWA 5.15.1 embedded streams are mono PCM16LE at 16 kHz; OpenAI uses 24 kHz.
 export function pcmResampler(from: number, to: number) {
@@ -52,7 +65,11 @@ export function pcmResampler(from: number, to: number) {
 export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBackend, connect = connectRealtime) {
   let active: { call: IncomingCall; stop: () => void } | undefined;
   client.onCallState((state) => {
-    if (!active || state.id !== active.call.id || state.generation !== active.call.generation) return;
+    if (!active) {
+      if (state.state === "ringing" || state.state === "active" || state.state === "connecting") console.info(`openwa:voice-state-untracked ${state.state}`);
+      return;
+    }
+    if (state.id !== active.call.id || state.generation !== active.call.generation) return;
     if (state.state === "active") console.info("openwa:voice-active");
     if (state.terminal || state.media?.state === "ended") {
       console.info(`openwa:voice-ended ${safeCode(state.endReason?.code)}`);
@@ -61,26 +78,36 @@ export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBac
   });
   client.onIncomingCall((call) => {
     if (call.direction !== "incoming" || call.terminal) return;
-    console.info("openwa:voice-incoming");
-    if (active || call.video || !isDirectChat(call.peer)) {
-      console.info(`openwa:voice-skipped ${active ? "busy" : call.video ? "video" : "unsupported-peer"}`);
+    console.info(`openwa:voice-incoming video=${call.video === true}`);
+    const peer = peerId(call.peer);
+    // Docs: incoming video offers can be answered with audio.
+    if (active || !isDirectChat(peer)) {
+      console.info(`openwa:voice-skipped ${active ? "busy" : "unsupported-peer"}`);
       return;
     }
     const lifecycle = new AbortController();
     active = { call, stop: () => lifecycle.abort() };
-    void runVoice(call, backend, lifecycle.signal, connect)
+    void runVoice(call, peer, backend, lifecycle.signal, connect)
       .catch((error: unknown) => console.warn(`openwa:voice-workflow-failed ${safeStage(error)}`))
       .finally(() => { active = undefined; });
   });
   console.log("openwa:voice-listener-ready");
-  void client.getLicenseFeatures?.().then(({ status }) => {
-    const known = ["valid", "missing", "invalid", "expired", "metadata_only"].includes(status);
-    console.info(`openwa:license-status ${known ? status : "unknown"}`);
+  void client.getCallCapabilities?.().then((caps) => {
+    console.info(`openwa:call-capabilities control=${caps.control === true} audio=${caps.audio === true}`);
+  }).catch(() => console.warn("openwa:call-capabilities-unavailable"));
+  void client.getLicenseFeatures?.().then((license) => {
+    const known = ["valid", "missing", "invalid", "expired", "metadata_only"].includes(license.status);
+    console.info(`openwa:license-status ${known ? license.status : "unknown"}`);
+    const features = license.features ?? {};
+    const calls = features["audio"] === true || features["calls"] === true || features["calling"] === true;
+    console.info(`openwa:license-calls ${calls}`);
   }).catch(() => console.warn("openwa:license-status-unavailable"));
 }
 
-async function runVoice(call: IncomingCall, backend: LiveBackend, stopped: AbortSignal, connect: typeof connectRealtime) {
-  const context = await backend.context(undefined, call.peer);
+async function runVoice(
+  call: IncomingCall, peer: string, backend: LiveBackend, stopped: AbortSignal, connect: typeof connectRealtime,
+) {
+  const context = await backend.context(undefined, peer);
   if (!canAnswer(context)) { console.info(`openwa:voice-paused ${assistantPauseReason(context)}`); return; }
   if (stopped.aborted) return;
   const secret = (await backend.callSecret())?.clientSecret;
@@ -116,7 +143,7 @@ async function runVoice(call: IncomingCall, backend: LiveBackend, stopped: Abort
     configured.resolve();
     finish.resolve();
   };
-  const setupTimeout = setTimeout(stop, 12_000);
+  const setupTimeout = setTimeout(stop, 20_000);
   const duration = setTimeout(stop, 5 * 60_000);
   stopped.addEventListener("abort", stop, { once: true });
   socket.on("close", stop);
@@ -124,15 +151,9 @@ async function runVoice(call: IncomingCall, backend: LiveBackend, stopped: Abort
   socket.on("open", () => send({
     type: "session.update",
     session: {
-      type: "realtime", output_modalities: ["audio"], tools: [], max_output_tokens: 1200,
-      audio: {
-        input: {
-          format: { type: "audio/pcm", rate: 24000 },
-          transcription: { model: "gpt-realtime-whisper" },
-          turn_detection: { type: "server_vad", create_response: false, interrupt_response: false },
-        },
-        output: { format: { type: "audio/pcm", rate: 24000 }, voice: "cedar" },
-      },
+      ...realtimeCallSession,
+      model,
+      max_output_tokens: 1200,
     },
   }));
   const say = (text: string) => send({
@@ -165,7 +186,7 @@ async function runVoice(call: IncomingCall, backend: LiveBackend, stopped: Abort
         typeof event.transcript === "string" && event.transcript.trim()) {
         busy = true;
         const transcript = event.transcript.slice(0, 900);
-        void backend.context(undefined, call.peer).then(async (context) => {
+        void backend.context(undefined, peer).then(async (context) => {
           if (!canAnswer(context)) { stop(); return; }
           const answer = await backend.reply(transcript, { ...context, previous_reply: previous });
           inputTokens += answer.usage?.input_tokens ?? 0;
@@ -185,7 +206,8 @@ async function runVoice(call: IncomingCall, backend: LiveBackend, stopped: Abort
       return;
     }
     clearTimeout(setupTimeout);
-    const result = await call.accept({ microphone, speaker, camera: null, onMediaFailure: "end" }).catch(() => {
+    // Positional streams: microphone out, speaker in. Options object is also accepted by normalizeCallMedia.
+    const result = await call.accept(microphone, speaker, null).catch(() => {
       console.warn("openwa:voice-accept-failed");
       return null;
     });
@@ -213,3 +235,4 @@ async function runVoice(call: IncomingCall, backend: LiveBackend, stopped: Abort
 function tokenCount(value: unknown): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
+
