@@ -33,7 +33,7 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
   const licenseKey = env["OPENWA_LICENSE_KEY"]?.trim();
   const sessionId = env["OPENWA_SESSION_ID"]?.trim();
   const sessionDataPath = env["OPENWA_SESSION_DATA_PATH"]?.trim() || "/data";
-  if (!licenseKey || !sessionId) return;
+  if (!sessionId) return;
   state.configured = true;
   state.label = "Non connecté";
   const executablePath = env["CHROME_PATH"]?.trim();
@@ -74,14 +74,16 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
     const started = wa.create(buildOpenWaCreateOptions({
       sessionId,
       sessionDataPath,
-      licenseKey,
+      ...(licenseKey ? { licenseKey } : {}),
       ...(executablePath ? { executablePath } : {}),
       ...(inDocker ? { inDocker: true } : {}),
     }));
     const client = await started;
     markConnected();
-    await report(env, sessionId, { status: "connected", qr: null, error: null, connected: true });
-    await attachLiveAssistant(client, env, sessionId).catch(() => console.warn("openwa:assistant-listener-failed"));
+    await Promise.all([
+      report(env, sessionId, { status: "connected", qr: null, error: null, connected: true }),
+      attachLiveAssistant(client, env, sessionId).catch(() => console.warn("openwa:assistant-listener-failed")),
+    ]);
   } catch (caught) {
     const message = redact(caught instanceof Error ? caught.message : "La session OpenWA n'a pas démarré").slice(0, 300);
     state.connected = false;
@@ -128,6 +130,7 @@ async function report(
   await fetch(`${url}/rest/v1/whatsapp_sessions?session_id=eq.${encodeURIComponent(sessionId)}`, {
     method: "PATCH",
     headers,
+    signal: AbortSignal.timeout(5_000),
     body: JSON.stringify({
       status: patch.status,
       qr_text: patch.qr,
@@ -141,6 +144,7 @@ async function report(
   await fetch(`${url}/rest/v1/whatsapp_accounts?session_id=eq.${encodeURIComponent(sessionId)}&scope=eq.central`, {
     method: "PATCH",
     headers,
+    signal: AbortSignal.timeout(5_000),
     body: JSON.stringify({
       status: patch.connected ? "connected" : patch.status === "error" ? "error" : "disconnected",
       connected_at: when,

@@ -1,6 +1,7 @@
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { attachLiveAssistant } from "../../services/nexora-openwa-service/src/live-assistant";
-import { pcmResampler } from "../../services/nexora-openwa-service/src/voice-assistant";
+import { attachVoiceAssistant, pcmResampler, type VoiceClient } from "../../services/nexora-openwa-service/src/voice-assistant";
 import { groundedLiveReply } from "../../services/nexora-ai-engine/src/live-reply";
 
 describe("central WhatsApp live integration", () => {
@@ -14,31 +15,99 @@ describe("central WhatsApp live integration", () => {
       const path = new URL(String(url)).pathname;
       calls.push(path);
       if (path.endsWith("central_receive_text")) {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ p_chat: "123456789@lid", p_message_id: "in" });
         const duplicate = seen;
         seen = true;
         return Response.json(duplicate ? null : "conversation");
       }
       if (path.endsWith("central_assistant_context")) return Response.json(settings);
       if (path.endsWith("/whatsapp/reply")) return Response.json(reply);
+      if (path.endsWith("/whatsapp/status")) return Response.json({ text: true, voice: true, catalog: true });
       expect(JSON.parse(String(init?.body))).toMatchObject({ p_message_id: "transport-id", p_input: 2 });
       return Response.json(null);
     });
     const send = vi.fn(async () => { calls.push("sent"); return "transport-id"; });
     await attachLiveAssistant({
       onMessage(cb) { receive = cb; return { active: true }; }, sendText: send,
-      getCallCapabilities: async () => ({ control: false, audio: false }), onCallState() {}, onIncomingCall() {},
+      onCallState() {}, onIncomingCall() {},
     }, {
       SUPABASE_URL: "https://db.example.test", SUPABASE_SERVICE_ROLE_KEY: "test",
       NEXORA_AI_ENGINE_URL: "http://engine.example.test", NEXORA_INTERSERVICE_TOKEN: "test",
     }, "nx1234567890abcdef", http);
-    const message = { id: "in", chatId: "123456789@c.us", fromMe: false, isGroupMsg: false, isMedia: false, isNotification: false, type: "chat", body: "Bonjour" };
+    const message = { id: "in", from: "123456789@lid", fromMe: false, isGroupMsg: false, body: "Bonjour" };
     receive({ ...message, isGroupMsg: true });
     receive({ ...message, fromMe: true });
-    receive(message);
+    receive({ ...message, chatId: "999999999@c.us" });
     receive(message);
     await vi.waitFor(() => expect(calls.filter((path) => path.endsWith("central_receive_text"))).toHaveLength(2));
-    expect(send).toHaveBeenCalledExactlyOnceWith(message.chatId, reply.text);
+    expect(send).toHaveBeenCalledExactlyOnceWith(message.from, reply.text);
     expect(calls.indexOf("sent")).toBeLessThan(calls.indexOf("/rest/v1/rpc/central_finish_text"));
+  });
+
+  it("listens for calls without capability preflight and checks the caller before opening Realtime", async () => {
+    let receive: Parameters<VoiceClient["onIncomingCall"]>[0] = () => undefined;
+    const context = vi.fn(async () => null);
+    const callSecret = vi.fn(async () => ({}));
+    const accept = vi.fn(async () => ({ ok: false }));
+    await attachVoiceAssistant({
+      onIncomingCall(cb) { receive = cb; }, onCallState() {},
+      getLicenseFeatures: async () => ({ status: "metadata_only" }),
+    }, { context, callSecret, reply: vi.fn(), finish: vi.fn() });
+    receive({
+      id: "call", generation: "one", terminal: false, direction: "incoming", video: false,
+      peer: "123456789@lid", accept, end: vi.fn(),
+    });
+    await vi.waitFor(() => expect(context).toHaveBeenCalledWith(undefined, "123456789@lid"));
+    expect(callSecret).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+  });
+
+  it("requests the call with media streams, plays Realtime audio and releases them on hangup", async () => {
+    let receive: Parameters<VoiceClient["onIncomingCall"]>[0] = () => undefined;
+    let state: Parameters<VoiceClient["onCallState"]>[0] = () => undefined;
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: 1, bufferedAmount: 0, send: vi.fn(), close: vi.fn(), terminate: vi.fn(),
+    });
+    const context = vi.fn(async () => ({ enabled: true, instructions: "", previous_reply: null, daily_limit: null, tokens_used: 0 }));
+    type Media = Parameters<Parameters<typeof receive>[0]["accept"]>[0];
+    const accept = vi.fn(async (_media: Media) => ({ ok: true }));
+    const end = vi.fn();
+    const call = {
+      id: "call", generation: "one", terminal: false, direction: "incoming", video: false,
+      peer: "123456789@lid", accept, end,
+    } as const;
+    const connect = vi.fn(() => socket);
+    await attachVoiceAssistant({
+      onIncomingCall(cb) { receive = cb; }, onCallState(cb) { state = cb; },
+    }, { context, callSecret: async () => ({ clientSecret: "temporary" }), reply: vi.fn(), finish: vi.fn() }, connect);
+
+    receive(call);
+    try {
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledWith("temporary"));
+      expect(accept).not.toHaveBeenCalled();
+      socket.emit("open");
+      socket.emit("message", Buffer.from(JSON.stringify({ type: "session.updated" })));
+      await vi.waitFor(() => expect(accept).toHaveBeenCalledOnce());
+      const { microphone, speaker } = accept.mock.calls[0]![0];
+      await expect.poll(() => socket.send.mock.calls.some(([body]) => JSON.parse(body).type === "response.create")).toBe(true);
+
+      const reader = microphone.getReader();
+      await reader.read(); // Initial silence while the greeting starts.
+      socket.emit("message", Buffer.from(JSON.stringify({
+        type: "response.output_audio.delta", delta: Buffer.alloc(480, 1).toString("base64"),
+      })));
+      expect((await reader.read()).value).toHaveLength(320);
+      reader.releaseLock();
+
+      const writer = speaker.getWriter();
+      await writer.write(new Uint8Array(320));
+      expect(JSON.parse(socket.send.mock.calls.at(-1)![0]).type).toBe("input_audio_buffer.append");
+      writer.releaseLock();
+    } finally {
+      state({ id: call.id, generation: call.generation, terminal: true });
+    }
+    await vi.waitFor(() => expect(socket.terminate).toHaveBeenCalledOnce());
+    expect(end).not.toHaveBeenCalled();
   });
 
   it("ignores invented data from the model and loads offers only for the selected approved ID", async () => {

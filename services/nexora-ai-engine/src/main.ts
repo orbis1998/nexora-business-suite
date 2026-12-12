@@ -5,7 +5,7 @@ import { answerEstablishmentSearch, conversationApiKey, fetchApprovedBusinesses,
 import { replyWithAssistant } from "./provider.ts";
 import { groundedLiveReply } from "./live-reply.ts";
 
-const token = process.env["NEXORA_INTERSERVICE_TOKEN"];
+const token = process.env["NEXORA_INTERSERVICE_TOKEN"]?.trim();
 const port = Number(process.env["PORT"] ?? 8788);
 
 startService({
@@ -13,6 +13,18 @@ startService({
   port,
   host: listenHost(process.env),
   routes(req, res, url) {
+    if (req.method === "POST" && url.pathname === "/whatsapp/status") {
+      if (!requireService(req, token)) writeJson(res, 401, { error: "Authentification requise" });
+      else {
+        const { supabaseUrl, anonKey } = supabaseRead();
+        writeJson(res, 200, {
+          text: assistantReadiness(conversationApiKey(process.env)).configured,
+          voice: Boolean(process.env["OPENAI_API_KEY"]?.trim()),
+          catalog: Boolean(supabaseUrl?.trim() && anonKey?.trim()),
+        });
+      }
+      return true;
+    }
     if (req.method === "POST" && url.pathname === "/whatsapp/reply") {
       if (!requireService(req, token)) writeJson(res, 401, { error: "Authentification requise" });
       else void liveReply(req, res);
