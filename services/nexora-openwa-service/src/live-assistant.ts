@@ -143,13 +143,14 @@ export async function attachLiveAssistant(
           return;
         }
         const decrypted = await client.decryptMedia(incoming);
-        const audio = typeof decrypted === "string" && /^data:audio\/[a-z0-9.+-]+;base64,/i.test(decrypted)
+        const audio = typeof decrypted === "string" && /^data:audio\/[a-z0-9.+-]+(?:;[^,;]*)*;base64,/i.test(decrypted)
           ? decrypted
           : typeof decrypted === "string" && /^[A-Za-z0-9+/]+=*$/.test(decrypted.slice(0, 80))
             ? `data:audio/ogg;base64,${decrypted}`
             : "";
         if (!audio || audio.length > 6_000_000) {
-          console.warn("openwa:voice-note-decrypt-failed");
+          const kind = typeof decrypted === "string" ? (/^data:([a-z]+\/[a-z0-9.+-]+)/i.exec(decrypted)?.[1] ?? "text") : typeof decrypted;
+          console.warn(`openwa:voice-note-decrypt-failed shape=${kind} size=${typeof decrypted === "string" ? decrypted.length : 0}`);
           return;
         }
         const noteCtx = await backend.context(undefined, chat);

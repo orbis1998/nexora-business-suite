@@ -233,7 +233,7 @@ describe("central WhatsApp live integration", () => {
   it("answers a voice note with a PTT when the engine returns audio", async () => {
     const calls: string[] = [];
     const settings = { enabled: true, instructions: "", previous_reply: null, daily_limit: null, tokens_used: 0 };
-    const audio = "data:audio/ogg;base64,AAAA";
+    const audio = "data:audio/ogg; codecs=opus;base64,AAAA";
     let receive: Parameters<Parameters<typeof attachLiveAssistant>[0]["onMessage"]>[0] = () => undefined;
     const http = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const path = new URL(String(url)).pathname;
