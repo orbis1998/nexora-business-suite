@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { REALTIME_MODEL, realtimeCallSession } from "../../../packages/nexora-protocol/src/call.ts";
+import { countEvent } from "./diagnostics.ts";
 import { assistantPauseReason, canAnswer, isDirectChat, safeCode, safeStage, type LiveBackend } from "./live-assistant.ts";
 
 type Snapshot = {
@@ -65,6 +66,7 @@ export function pcmResampler(from: number, to: number) {
 export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBackend, connect = connectRealtime) {
   let active: { call: IncomingCall; stop: () => void } | undefined;
   client.onCallState((state) => {
+    countEvent("callState");
     if (!active) {
       if (state.state === "ringing" || state.state === "active" || state.state === "connecting") console.info(`openwa:voice-state-untracked ${state.state}`);
       return;
@@ -77,6 +79,7 @@ export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBac
     }
   });
   client.onIncomingCall((call) => {
+    countEvent("incomingCall");
     if (call.direction !== "incoming" || call.terminal) return;
     console.info(`openwa:voice-incoming video=${call.video === true}`);
     const peer = peerId(call.peer);

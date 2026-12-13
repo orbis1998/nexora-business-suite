@@ -1,5 +1,6 @@
 import { isRailway } from "../../../packages/nexora-protocol/src/health.ts";
 import { engineLink } from "./engine-link.ts";
+import { countEvent, startHeartbeat } from "./diagnostics.ts";
 import { attachVoiceAssistant, type VoiceClient } from "./voice-assistant.ts";
 
 type Env = Record<string, string | undefined>;
@@ -15,6 +16,8 @@ type TextClient = {
   sendText(chat: string, text: string): Promise<string>;
   decryptMedia?(message: Incoming): Promise<string>;
   sendPtt?(chat: string, file: string): Promise<string>;
+  getConnectionState?: () => Promise<unknown>;
+  onStateChanged?: (cb: (state: unknown) => void) => unknown;
 };
 type EngineStatus = { text: boolean; voice: boolean; catalog: boolean; revision?: string };
 export type AssistantReport = { error: string | null; engine?: string };
@@ -102,6 +105,8 @@ export async function attachLiveAssistant(
   const queue = new Map<string, Promise<void>>();
   const processing = new Set<string>();
   function receive(incoming: Incoming, source: "message" | "any") {
+    countEvent(source);
+    if (incoming.type === "ptt" || incoming.type === "audio") countEvent("voiceNote");
     const id = serialized(incoming.id);
     const keyFromMe = typeof incoming.id === "object" && incoming.id?.fromMe;
     if (incoming.fromMe || keyFromMe || incoming.self === "out" || id?.startsWith("true_")) return;
@@ -196,6 +201,7 @@ export async function attachLiveAssistant(
   } catch { console.warn("openwa:any-listener-unavailable"); }
   if (!listener.active && !anyActive) throw new Error("Écoute WhatsApp indisponible");
   console.log("openwa:text-listener-ready");
+  startHeartbeat(client);
   void backend.context().then((ctx) => {
     console.info(`openwa:assistant-context ${canAnswer(ctx) ? "enabled" : assistantPauseReason(ctx)}`);
   }).catch((error: unknown) => console.warn(`openwa:assistant-context-failed ${safeStage(error)}`));
