@@ -16,7 +16,9 @@ type StateClient = {
 };
 
 function safeState(value: unknown): string {
-  return typeof value === "string" && /^[A-Za-z_]{1,40}$/.test(value) ? value : "unknown";
+  if (typeof value === "string" && /^[A-Za-z_]{1,40}$/.test(value)) return value;
+  // OpenWA 5.15 may throw or return undefined: WAPI.getConnectionState is often missing.
+  return "unavailable";
 }
 
 export function startHeartbeat(client: StateClient, every = 60_000) {

@@ -4,6 +4,7 @@ import { answerEstablishmentSearch, conversationApiKey, fetchApprovedBusinesses,
 import { deploymentRevision, isRailway } from "../../../packages/nexora-protocol/src/health.ts";
 import { replyWithAssistant } from "./provider.ts";
 import { groundedLiveReply } from "./live-reply.ts";
+import { normalizeAudioDataUrl } from "./audio-url.ts";
 import { type IncomingMessage, type ServerResponse } from "node:http";
 
 const token = process.env["NEXORA_INTERSERVICE_TOKEN"]?.trim();
@@ -187,8 +188,9 @@ async function voiceNote(req: IncomingMessage, res: ServerResponse) {
   let stage = "request";
   try {
     const body = await readJson(req);
-    const audio = typeof body["audio"] === "string" ? body["audio"].trim() : "";
-    if (!/^data:audio\/[a-z0-9.+-]+;base64,/i.test(audio) || audio.length > 6_000_000) {
+    const audio = normalizeAudioDataUrl(typeof body["audio"] === "string" ? body["audio"].trim() : "");
+    if (!audio || audio.length > 6_000_000) {
+      console.warn("engine:whatsapp-voice-note invalid-audio");
       writeJson(res, 400, { error: "Audio invalide" });
       return;
     }

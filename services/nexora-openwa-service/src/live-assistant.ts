@@ -245,7 +245,13 @@ export async function attachLiveAssistant(
         }
         const noteCtx = await backend.context(undefined, chat);
         if (!canAnswer(noteCtx)) { console.info(`openwa:voice-note-paused ${assistantPauseReason(noteCtx)}`); return; }
-        reply = await backend.voiceNote(audio, noteCtx);
+        try {
+          reply = await backend.voiceNote(audio, noteCtx);
+        } catch (error) {
+          console.warn(`openwa:voice-note-engine-failed ${safeStage(error)}`);
+          try { await client.sendText(chat, "J’ai reçu votre note vocale, mais je n’ai pas pu la traiter. Écrivez-moi en texte."); } catch { /* ignore */ }
+          return;
+        }
         inboundBody = (reply.transcript || "").trim().slice(0, 4000) || "[note vocale]";
       }
       const conversation = await sql<string | null>("central_receive_text", { p_chat: chat, p_message_id: id, p_body: inboundBody });
