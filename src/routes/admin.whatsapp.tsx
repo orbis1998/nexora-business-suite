@@ -75,7 +75,7 @@ function CentralWhatsappPage() {
             <div><dt className="text-muted-foreground">Dernière connexion</dt><dd>{status?.connected_at ? new Date(status.connected_at).toLocaleString("fr-FR") : "Jamais"}</dd></div>
             <div><dt className="text-muted-foreground">Messages reçus sur WhatsApp</dt><dd>{status?.inbound ?? 0}</dd></div>
             <div><dt className="text-muted-foreground">Messages confirmés par le transporteur</dt><dd>{status?.outbound ?? 0}</dd></div>
-            <div><dt className="text-muted-foreground">Dernière erreur</dt><dd>{status?.last_error || "Aucune"}</dd></div>
+            <div><dt className="text-muted-foreground">Diagnostic OpenWA</dt><dd className="whitespace-pre-wrap">{status?.last_error || "Aucune"}</dd></div>
           </dl>
           <form className="mt-6 flex flex-wrap items-end gap-3" onSubmit={(event) => { event.preventDefault(); void save(); }}>
             <label className="grid gap-1 text-sm">Numéro central
