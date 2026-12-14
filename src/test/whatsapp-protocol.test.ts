@@ -95,6 +95,21 @@ describe("OpenWA session boundary", () => {
     expect(docker.chromiumArgs).not.toContain("--use-fake-device-for-media-stream");
     expect(docker.executablePath).toBe("/usr/bin/google-chrome-stable");
     expect(docker.qrLogSkip).toBe(false);
+    expect(docker.ezqr).toBe(false);
+    const easy = buildOpenWaCreateOptions({
+      sessionId: "nx1234567890abcdef",
+      sessionDataPath: "/data",
+      licenseKey: "secret-not-for-git",
+      executablePath: "/usr/bin/google-chrome-stable",
+      inDocker: true,
+      host: "0.0.0.0",
+      port: 8787,
+      apiKey: "test-api-key-ok",
+      dashboard: true,
+    });
+    expect(easy.dashboard).toBe(true);
+    expect(easy.port).toBe(8787);
+    expect(easy.apiKey).toBe("test-api-key-ok");
     expect(options.deleteSessionDataOnLogout).toBe(false);
     expect(options.sessionDataPath).toBe("/data");
     const health = publicHealth("nexora-openwa");

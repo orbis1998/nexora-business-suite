@@ -4,7 +4,7 @@ export function publicHealth(service: "nexora-openwa" | "nexora-ai-engine" | "ne
   const body = {
     ok: true as const,
     service,
-    openwa: service === "nexora-openwa" ? "5.15.1" : undefined,
+    openwa: service === "nexora-openwa" ? "5.15.2" : undefined,
   };
   assertPublicHealth(body);
   return body;

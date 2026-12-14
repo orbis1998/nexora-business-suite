@@ -1,15 +1,9 @@
 import { assertOneSession } from "./session.ts";
 
 /**
- * Fields read from CreateOptions in @open-wa/wa-automate 5.15.2 (runtime-client.ts).
- * The license value is supplied by the process environment and is not written here.
- * Calling needs licenseKey only; streams are attached at accept() time (docs/guides/calls).
- * 5.15.2 restores portable session checkpoints after WhatsApp identity API changes.
- *
- * Docker uses Google Chrome (not Debian Chromium): OpenWA docs say Chrome carries the
- * media codecs calling needs; Chromium often strips them. Extra chromiumArgs only append
- * to OpenWA defaults — they cannot undo --disable-3d-apis, but fake-ui/autoplay unlock
- * getUserMedia so WhatsApp Web can surface linked-device call offers.
+ * Fields for @open-wa/wa-automate 5.15.2 create() + Easy API (WAServer).
+ * Calling needs licenseKey; streams attach at accept() (docs/guides/calls).
+ * Easy API fields (host/port/apiKey/dashboard) enable Neo at /dashboard/ and /dashboard/calls.
  */
 export type OpenWaCreateOptions = {
   sessionId: string;
@@ -26,6 +20,11 @@ export type OpenWaCreateOptions = {
   chromiumArgs?: string[];
   browser?: { source: "system"; kind: "chrome" | "chromium"; download: "never" };
   calling?: { preparationTimeoutMs: number };
+  host?: string;
+  port?: number;
+  apiKey?: string;
+  dashboard?: boolean;
+  ezqr?: boolean;
 };
 
 /** Extra flags appended after OpenWA defaults — required for headless WhatsApp calling. */
@@ -45,6 +44,10 @@ export function buildOpenWaCreateOptions(input: {
   licenseKey?: string;
   executablePath?: string;
   inDocker?: boolean;
+  host?: string;
+  port?: number;
+  apiKey?: string;
+  dashboard?: boolean;
 }): OpenWaCreateOptions {
   const sessionId = assertOneSession([input.sessionId]);
   const sessionDataPath = input.sessionDataPath.trim();
@@ -57,6 +60,8 @@ export function buildOpenWaCreateOptions(input: {
     qrLogSkip: false,
     deleteSessionDataOnLogout: false,
     skipSessionSave: false,
+    // QR only via authenticated NEXORA /qr — not public Easy API ezqr.
+    ezqr: false,
   };
   const licenseKey = input.licenseKey?.trim();
   if (licenseKey) options = { ...options, licenseKey };
@@ -74,5 +79,13 @@ export function buildOpenWaCreateOptions(input: {
     };
   }
   if (!options.calling) options = { ...options, calling: { preparationTimeoutMs: 45_000 } };
+  const host = input.host?.trim();
+  if (host) options = { ...options, host };
+  if (typeof input.port === "number" && Number.isFinite(input.port) && input.port > 0) {
+    options = { ...options, port: Math.trunc(input.port) };
+  }
+  const apiKey = input.apiKey?.trim();
+  if (apiKey && apiKey.length >= 8) options = { ...options, apiKey };
+  if (input.dashboard === true) options = { ...options, dashboard: true };
   return options;
 }

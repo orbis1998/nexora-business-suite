@@ -2,9 +2,11 @@ import { resetSessionOnce } from "./session-reset.ts";
 import { createRequire } from "node:module";
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { deploymentRevision } from "../../../packages/nexora-protocol/src/health.ts";
+import { deploymentRevision, listenHost } from "../../../packages/nexora-protocol/src/health.ts";
+import { tokenMatches } from "../../../packages/nexora-protocol/src/auth.ts";
 import { buildOpenWaCreateOptions } from "../../../packages/nexora-protocol/src/openwa-options.ts";
 import { attachLiveAssistant, type AssistantReport } from "./live-assistant.ts";
+import { getCallReadiness } from "./call-readiness.ts";
 
 const QRCode = createRequire(import.meta.url)("qrcode") as {
   toDataURL: (value: string, options: { margin: number; width: number }) => Promise<string>;
@@ -70,6 +72,9 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
   state.qr = null;
   const executablePath = env["CHROME_PATH"]?.trim();
   const inDocker = env["OPENWA_IN_DOCKER"] === "true";
+  const port = Number(env["PORT"] ?? 8787);
+  const host = listenHost(env);
+  const apiKey = (env["OPENWA_API_KEY"] || env["WA_API_KEY"] || env["NEXORA_INTERSERVICE_TOKEN"] || "").trim();
   try {
     const outcome = await resetSessionOnce(sessionDataPath, env["OPENWA_RESET_SESSION"]);
     if (outcome === "reset") console.warn("openwa:session-data-reset");
@@ -90,6 +95,7 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
     preserveQr: false,
   });
   const wa = await import("@open-wa/wa-automate");
+  const { resolveConfig } = await import("@open-wa/config");
   let initialLoad = true;
   let createSettled = false;
   const bootStarted = Date.now();
@@ -101,7 +107,7 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
       void report(env, sessionId, { status: "qr", qr: state.qr, error: state.error, connected: false });
       return;
     }
-    state.error = `OpenWA démarre depuis ${seconds}s sans QR. Chromium / volume / licence en cours.`;
+    state.error = `OpenWA démarre depuis ${seconds}s sans QR. Chrome / volume / licence en cours.`;
     void report(env, sessionId, { status: "starting", error: state.error, connected: false, preserveQr: true });
   }, 15_000);
   progress.unref?.();
@@ -142,22 +148,53 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
     },
   });
   try {
-    const browserPath = executablePath || "(openwa-default)";
-    console.error(`openwa:create-begin docker=${inDocker} browser=${browserPath}`);
-    const started = wa.create(buildOpenWaCreateOptions({
+    const createOptions = buildOpenWaCreateOptions({
       sessionId,
       sessionDataPath,
       ...(licenseKey ? { licenseKey } : {}),
       ...(executablePath ? { executablePath } : {}),
       ...(inDocker ? { inDocker: true } : {}),
-    }));
-    const client = await started as LinkProbe & Parameters<typeof attachLiveAssistant>[0] & {
+      host,
+      port,
+      ...(apiKey.length >= 8 ? { apiKey } : {}),
+      dashboard: true,
+    });
+    if (apiKey.length < 8) {
+      console.warn("openwa:easy-api-key-weak set OPENWA_API_KEY (>=8) to protect /dashboard and /api");
+    }
+    const { config } = await resolveConfig({
+      programmaticOverrides: createOptions,
+      skipConfigFile: true,
+      skipEnv: true,
+    });
+    const server = new wa.WAServer(config);
+    mountNexoraRoutes(server.getApp(), env, apiKey);
+    console.error(`openwa:easy-api-start host=${host} port=${port} dashboard=true`);
+    await server.start();
+    console.error("openwa:easy-api-ready paths=/dashboard/ /dashboard/calls /api-docs/");
+
+    const browserPath = executablePath || "(openwa-default)";
+    console.error(`openwa:create-begin docker=${inDocker} browser=${browserPath}`);
+    const client = await wa.create(createOptions) as LinkProbe & Parameters<typeof attachLiveAssistant>[0] & {
       events?: { on: (name: string, cb: (event: QrEvent) => void) => void };
+      getState?: () => string;
+      getLicenseFeatures?: () => Promise<{ status: string; features?: Record<string, boolean> }>;
+      getCallCapabilities?: () => Promise<{ control: boolean; audio: boolean }>;
+      getActiveCall?: () => Promise<unknown>;
     };
     createSettled = true;
     clearInterval(progress);
     console.error("openwa:create-ready");
     initialLoad = false;
+    server.setClient(client as never);
+    server.setReadinessProvider(() => ({
+      state: state.connected ? "READY" : "AUTHENTICATING",
+      status: state.connected ? "ready" : "pending",
+      ready: state.connected,
+      exposureSafe: state.connected,
+      pending: state.connected ? [] : ["whatsapp_link"],
+      blockers: [],
+    }));
     try {
       client.events?.on("launch.auth.qr.generated", (event) => {
         const raw = event?.details?.qr;
@@ -202,6 +239,73 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
       qr: state.qr ?? undefined,
     });
   }
+}
+
+type HonoLike = {
+  get: (path: string, handler: (c: {
+    req: { header: (name: string) => string | undefined };
+    json: (body: unknown, status?: number) => unknown;
+  }) => unknown) => unknown;
+};
+
+function mountNexoraRoutes(app: HonoLike, env: Record<string, string | undefined>, apiKey: string) {
+  const interservice = env["NEXORA_INTERSERVICE_TOKEN"]?.trim();
+  const authorize = (c: { req: { header: (name: string) => string | undefined } }) => {
+    const presented = c.req.header("x-api-key")?.trim()
+      || c.req.header("authorization")?.replace(/^Bearer\s+/i, "").trim();
+    if (apiKey.length >= 8 && tokenMatches(presented, apiKey)) return true;
+    if (interservice && tokenMatches(presented, interservice)) return true;
+    return false;
+  };
+  const sessionHandler = (c: { req: { header: (name: string) => string | undefined }; json: (body: unknown, status?: number) => unknown }) => {
+    if (!authorize(c)) return c.json({ error: "Authentification requise" }, 401);
+    if (!state.configured) {
+      return c.json({ engine: "openwa-5.15.2", connected: false, label: "En attente de configuration", error: null, qr: null });
+    }
+    return c.json({
+      engine: "openwa-5.15.2",
+      mode: "easy-api+sdk",
+      connected: state.connected,
+      label: state.label,
+      error: state.error,
+      qr: null,
+      dashboard: "/dashboard/",
+      callsDashboard: "/dashboard/calls",
+      apiDocs: "/api-docs/",
+    });
+  };
+  const qrHandler = (c: { req: { header: (name: string) => string | undefined }; json: (body: unknown, status?: number) => unknown }) => {
+    if (!authorize(c)) return c.json({ error: "Authentification requise" }, 401);
+    const qr = openWaQr();
+    if (!qr) return c.json({ error: "QR non disponible" }, 404);
+    return c.json({ qr });
+  };
+  const callsReadyHandler = (c: { req: { header: (name: string) => string | undefined }; json: (body: unknown, status?: number) => unknown }) => {
+    if (!authorize(c)) return c.json({ error: "Authentification requise" }, 401);
+    const calls = getCallReadiness();
+    return c.json({
+      ok: true,
+      engine: "openwa-5.15.2",
+      whatsapp: {
+        configured: state.configured,
+        connected: state.connected,
+        label: state.label,
+        error: state.error,
+      },
+      easyApi: {
+        dashboard: "/dashboard/",
+        calls: "/dashboard/calls",
+        apiDocs: "/api-docs/",
+      },
+      calling: calls,
+    });
+  };
+  app.get("/session", sessionHandler);
+  app.get("/qr", qrHandler);
+  app.get("/nexora/session", sessionHandler);
+  app.get("/nexora/qr", qrHandler);
+  app.get("/nexora/calls/ready", callsReadyHandler);
+  app.get("/calls/ready", callsReadyHandler);
 }
 
 async function ingestQrPayload(env: Record<string, string | undefined>, sessionId: string, raw: string) {

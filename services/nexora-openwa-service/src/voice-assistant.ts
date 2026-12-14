@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { REALTIME_MODEL, realtimeCallSession } from "../../../packages/nexora-protocol/src/call.ts";
 import { countEvent, setCallHealthProbe } from "./diagnostics.ts";
+import { patchCallReadiness } from "./call-readiness.ts";
 import {
   assistantPauseReason, canAnswer, normalizeDirectChat, peerKind, safeCode, safeStage, type LiveBackend,
 } from "./live-assistant.ts";
@@ -90,12 +91,15 @@ export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBac
     countEvent("incomingCall");
     // Temporary diagnostics: confirm the SDK emits the event even when we skip it.
     console.info(`openwa:voice-call-seen direction=${call.direction} video=${call.video === true} terminal=${call.terminal === true} peer=${peerKind(call.peer)}`);
+    patchCallReadiness({ lastError: null, activeCall: true });
     if (call.direction !== "incoming" || call.terminal) return;
     console.info(`openwa:voice-incoming video=${call.video === true}`);
     const peer = normalizeDirectChat(peerId(call.peer) || call.peer);
     // Docs: incoming video offers can be answered with audio.
     if (active || !peer) {
-      console.info(`openwa:voice-skipped ${active ? "busy" : "unsupported-peer"} peer=${peerKind(call.peer)}`);
+      const reason = active ? "busy" : "unsupported-peer";
+      console.info(`openwa:voice-skipped ${reason} peer=${peerKind(call.peer)}`);
+      patchCallReadiness({ lastError: reason });
       return;
     }
     const lifecycle = new AbortController();
@@ -105,9 +109,14 @@ export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBac
       .finally(() => { active = undefined; });
   }));
   console.log("openwa:voice-listener-ready");
+  patchCallReadiness({ listenersReady: true, lastError: null });
   void client.getCallCapabilities?.().then((caps) => {
     console.info(`openwa:call-capabilities control=${caps.control === true} audio=${caps.audio === true}`);
-  }).catch(() => console.warn("openwa:call-capabilities-unavailable"));
+    patchCallReadiness({ capsControl: caps.control === true, capsAudio: caps.audio === true });
+  }).catch(() => {
+    console.warn("openwa:call-capabilities-unavailable");
+    patchCallReadiness({ capsControl: false, capsAudio: false, lastError: "call-capabilities-unavailable" });
+  });
   void client.getLicenseFeatures?.().then((license) => {
     const known = ["valid", "missing", "invalid", "expired", "metadata_only"].includes(license.status);
     console.info(`openwa:license-status ${known ? license.status : "unknown"}`);
@@ -115,7 +124,11 @@ export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBac
     const featureKeys = Object.keys(features).filter((key) => /^[a-z0-9_]{1,32}$/i.test(key)).slice(0, 24).sort().join(",") || "none";
     const calls = features["audio"] === true || features["calls"] === true || features["calling"] === true;
     console.info(`openwa:license-calls ${calls} features=${featureKeys}`);
-  }).catch(() => console.warn("openwa:license-status-unavailable"));
+    patchCallReadiness({ licenseStatus: known ? license.status : "unknown", licenseCalls: calls });
+  }).catch(() => {
+    console.warn("openwa:license-status-unavailable");
+    patchCallReadiness({ licenseStatus: "unavailable", licenseCalls: false });
+  });
   void probeCallMedia(client).then((line) => {
     if (line) console.info(`openwa:call-media-probe ${line}`);
   });
@@ -124,17 +137,27 @@ export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBac
     const page = await probeCallMedia(client);
     const control = caps?.control === true;
     const audio = caps?.audio === true;
+    patchCallReadiness({
+      capsControl: control,
+      capsAudio: audio,
+      activeCall: Boolean(active),
+    });
     return `caps=${control && audio ? "ok" : `control=${control}:audio=${audio}`} ${page ?? "page=unavailable"}`;
   });
   // Poll native active call — catches offers if listeners miss a reload race.
   const poll = setInterval(() => {
     void client.getActiveCall?.().then((call) => {
-      if (!call) return;
+      if (!call) {
+        patchCallReadiness({ activeCall: Boolean(active) });
+        return;
+      }
       const state = typeof call.state === "string" && /^[a-z_]{1,32}$/i.test(call.state) ? call.state : "unset";
       const direction = call.direction === "incoming" || call.direction === "outgoing" ? call.direction : "unknown";
       console.info(`openwa:voice-active-poll state=${state} direction=${direction} tracked=${Boolean(active)}`);
+      patchCallReadiness({ activeCall: true });
       if (!active && call.direction === "incoming" && (state === "ringing" || state === "connecting")) {
         console.warn("openwa:voice-active-poll-untracked");
+        patchCallReadiness({ lastError: "incoming-call-untracked" });
       }
     }).catch(() => undefined);
   }, 15_000);
@@ -158,10 +181,17 @@ async function probeCallMedia(client: VoiceClient): Promise<string | null> {
         : "";
       return { rtc, media, host, provider: Boolean(provider), methods };
     }, undefined);
+    patchCallReadiness({
+      rtc: probe.rtc === true,
+      getUserMedia: probe.media === true,
+      pageHost: probe.host === true,
+      pageProvider: probe.provider === true,
+    });
     return `rtc=${probe.rtc === true} gUM=${probe.media === true} host=${probe.host === true} ` +
       `provider=${probe.provider === true} methods=${probe.methods || "none"}`;
   } catch {
     console.warn("openwa:call-media-probe-failed");
+    patchCallReadiness({ lastError: "call-media-probe-failed" });
     return null;
   }
 }
@@ -271,12 +301,19 @@ async function runVoice(
     // Positional streams: microphone out, speaker in. Options object is also accepted by normalizeCallMedia.
     const result = await call.accept(microphone, speaker, null).catch(() => {
       console.warn("openwa:voice-accept-failed");
+      patchCallReadiness({ lastError: "accept-failed", activeCall: false });
       return null;
     });
     if (!result) return;
     accepted = result.ok;
-    if (!accepted) { console.warn(`openwa:voice-accept-unavailable ${safeCode(result.reason?.code)}`); return; }
+    if (!accepted) {
+      const code = safeCode(result.reason?.code);
+      console.warn(`openwa:voice-accept-unavailable ${code}`);
+      patchCallReadiness({ lastError: `accept-${code}`, activeCall: false });
+      return;
+    }
     console.info("openwa:voice-answer-requested");
+    patchCallReadiness({ lastError: null, activeCall: true });
     busy = true;
     say("Bonjour, ici l’assistant vocal NEXORA. Que recherchez-vous ?");
     await finish.promise;

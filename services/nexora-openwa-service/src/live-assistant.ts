@@ -1,6 +1,7 @@
 import { isRailway } from "../../../packages/nexora-protocol/src/health.ts";
 import { engineLink } from "./engine-link.ts";
 import { countEvent, startHeartbeat } from "./diagnostics.ts";
+import { patchCallReadiness } from "./call-readiness.ts";
 import { attachVoiceAssistant, type VoiceClient } from "./voice-assistant.ts";
 
 type Env = Record<string, string | undefined>;
@@ -293,8 +294,15 @@ export async function attachLiveAssistant(
   }
   const calls = env["OPENWA_AI_CALLS_ENABLED"]?.trim().toLowerCase();
   const voiceEnabled = calls === "true" || (!calls && railway);
-  if (voiceEnabled) await attachVoiceAssistant(client, backend);
-  else console.info("openwa:voice-disabled");
+  if (voiceEnabled) {
+    void backend.callSecret().then((secret) => {
+      patchCallReadiness({ openaiConfigured: Boolean(secret?.clientSecret) });
+    }).catch(() => patchCallReadiness({ openaiConfigured: false }));
+    await attachVoiceAssistant(client, backend);
+  } else {
+    console.info("openwa:voice-disabled");
+    patchCallReadiness({ listenersReady: false, lastError: "voice-disabled" });
+  }
   const messageHandle = await Promise.resolve(client.onMessage((incoming) => receive(incoming, "message")));
   let anyHandle: { active?: boolean } | undefined;
   try {

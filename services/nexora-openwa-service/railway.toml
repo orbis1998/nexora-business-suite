@@ -9,3 +9,5 @@ restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 3
 
 # Google Chrome (calling media stack) is killed below ~2 GB. Set service memory to 2048 MB+.
+# Easy API: set OPENWA_API_KEY (>=8 chars) for /dashboard /api. Session: OPENWA_SESSION_ID + volume /data.
+# Neo: /dashboard/ /dashboard/calls /api-docs/ — NEXORA: /session /qr /calls/ready (auth).
