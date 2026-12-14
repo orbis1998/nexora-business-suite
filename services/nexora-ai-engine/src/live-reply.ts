@@ -10,8 +10,8 @@ const rpcForCategory: Record<string, string> = {
 };
 const policy = {
   none: "Le registre NEXORA ne contient aucun établissement actif et approuvé qui correspond à cette demande.",
-  availability: "NEXORA ne peut pas confirmer une disponibilité par WhatsApp. Orientez le client vers la fiche pour voir les options.",
-  action: "Aucune réservation ni commande n'a été créée depuis ce canal. Le client doit ouvrir la fiche pour poursuivre.",
+  availability: "Je ne peux pas confirmer une disponibilité ici. Donnez le nom de l’établissement pour voir les offres publiées dans NEXORA.",
+  action: "Je ne crée pas encore de réservation ni de commande sur WhatsApp. Indiquez l’établissement et ce que vous cherchez : je vous donne les offres publiées.",
 } as const;
 const money = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "USD" });
 
@@ -27,14 +27,10 @@ function isBriefGreeting(message: string) {
   return /^(bonjour|salut|bjr|hello|bonsoir|coucou|hey|bonne journee|bonne soiree)(\s+(monsieur|madame|nexora|la|le))*$/.test(compact);
 }
 
-function link(row: ApprovedEstablishment) {
-  return `https://nexora-business-suite-one.vercel.app/etablissement/${encodeURIComponent(row.id)}`;
-}
-
 function listEstablishments(found: ApprovedEstablishment[]) {
   return found.map((row) =>
-    `${row.name}${row.commune || row.city ? ` — ${row.commune || row.city}` : ""}\n${link(row)}`,
-  ).join("\n\n");
+    `${row.name}${row.commune || row.city ? ` — ${row.commune || row.city}` : ""}${row.category ? ` (${row.category})` : ""}`,
+  ).join("\n");
 }
 
 async function composeReply(input: {
@@ -57,6 +53,7 @@ async function composeReply(input: {
     "Ne répète pas mot pour mot ton dernier message si le client vient d'apporter une précision.",
     "Si le client a déjà indiqué un type de lieu ou un quartier, propose des établissements ou des détails — ne redemande pas la même chose.",
     "N'invente aucun nom, prix, menu, prestation, horaire ou lien hors du bloc « Faits vérifiés ».",
+    "N'envoie aucun URL externe (vercel, google, etc.). Réponds uniquement avec les faits NEXORA.",
     input.instructions.trim() || "Consignes opérateur : ton professionnel, chaleureux, orienté solution.",
     "Faits vérifiés (seule source autorisée) :",
     input.facts,
@@ -136,7 +133,6 @@ export async function groundedLiveReply(input: {
     facts = [
       `${row.name}${row.commune || row.city ? ` — ${row.commune || row.city}` : ""}`,
       offers.join("\n") || "Aucune offre publiée dans NEXORA.",
-      link(row),
     ].join("\n");
   } else if (intent === "clarify") {
   facts = [

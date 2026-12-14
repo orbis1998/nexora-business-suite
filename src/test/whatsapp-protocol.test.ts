@@ -42,6 +42,16 @@ describe("OpenWA session boundary", () => {
     expect(() => assertSameBusiness("a", "b")).toThrow(/Accès refusé/);
   });
 
+  it("normalizes call peers and voice-note decrypt payloads", async () => {
+    const { normalizeDirectChat, audioDataUrl, peerKind } = await import("../../services/nexora-openwa-service/src/live-assistant.ts");
+    expect(normalizeDirectChat("243900000000")).toBe("243900000000@c.us");
+    expect(normalizeDirectChat("123456789012345:12@lid")).toBe("123456789012345@lid");
+    expect(normalizeDirectChat("123456789@lid")).toBe("123456789@lid");
+    expect(peerKind("243900000000")).toBe("bare");
+    expect(audioDataUrl(Buffer.from("abc"))).toMatch(/^data:audio\/ogg;base64,/);
+    expect(audioDataUrl("data:application/octet-stream;base64,QUJD")).toMatch(/^data:audio\/ogg;base64,/);
+  });
+
   it("does not treat OpenWA client.ready as a linked WhatsApp session", async () => {
     const { syncWhatsAppLinkState, whatsAppSessionLinked } = await import("../../services/nexora-openwa-service/src/session-runner.ts");
     expect(whatsAppSessionLinked("AUTHENTICATING", undefined)).toBe(false);

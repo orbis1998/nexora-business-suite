@@ -15,7 +15,7 @@ type TextClient = {
   onAnyMessage?(cb: (message: Incoming) => void): unknown | Promise<unknown>;
   onEvent?(cb: (event: { type?: string }) => void): { active: boolean };
   sendText(chat: string, text: string): Promise<string>;
-  decryptMedia?(message: Incoming): Promise<string>;
+  decryptMedia?(message: Incoming): Promise<string | Uint8Array | Buffer>;
   sendPtt?(chat: string, file: string): Promise<string>;
   getConnectionState?: () => Promise<unknown>;
   onStateChanged?: (cb: (state: unknown) => void) => unknown;
@@ -41,7 +41,51 @@ export type LiveBackend = {
 };
 
 export function isDirectChat(value: unknown): value is string {
-  return typeof value === "string" && /^[0-9]{5,32}@(c\.us|lid|s\.whatsapp\.net)$/.test(value);
+  return normalizeDirectChat(value) !== null;
+}
+
+/** Normalize WhatsApp call/message peers to a chat id SQL and sendText accept. */
+export function normalizeDirectChat(value: unknown): string | null {
+  const raw = typeof value === "string" ? value.trim()
+    : value && typeof value === "object" && typeof (value as { _serialized?: unknown })._serialized === "string"
+      ? String((value as { _serialized: string })._serialized).trim()
+      : "";
+  if (!raw) return null;
+  if (/^[0-9]{5,32}@(c\.us|lid|s\.whatsapp\.net)$/.test(raw)) return raw;
+  // Device-scoped LID from some call snapshots: 12345:67@lid → 12345@lid for SQL/RPCs.
+  const deviceLid = /^([0-9]{5,32}):[0-9]+@lid$/.exec(raw);
+  if (deviceLid?.[1]) return `${deviceLid[1]}@lid`;
+  const bare = raw.replace(/^\+/, "");
+  if (/^[0-9]{8,15}$/.test(bare)) return `${bare}@c.us`;
+  return null;
+}
+
+export function peerKind(value: unknown): string {
+  const raw = typeof value === "string" ? value : "";
+  if (!raw) return "empty";
+  if (raw.includes("@lid")) return "lid";
+  if (raw.includes("@c.us")) return "c.us";
+  if (raw.includes("@s.whatsapp.net")) return "s.whatsapp.net";
+  if (/^\+?[0-9]{8,15}$/.test(raw)) return "bare";
+  return "other";
+}
+
+export function audioDataUrl(decrypted: unknown): string {
+  if (typeof Buffer !== "undefined" && Buffer.isBuffer(decrypted)) {
+    return `data:audio/ogg;base64,${decrypted.toString("base64")}`;
+  }
+  if (decrypted instanceof Uint8Array) {
+    return `data:audio/ogg;base64,${Buffer.from(decrypted).toString("base64")}`;
+  }
+  if (typeof decrypted !== "string" || !decrypted) return "";
+  if (/^data:audio\/[a-z0-9.+-]+(?:;[^,;]*)*;base64,/i.test(decrypted)) return decrypted;
+  if (/^data:application\/octet-stream;base64,/i.test(decrypted)) {
+    return decrypted.replace(/^data:application\/octet-stream/i, "data:audio/ogg");
+  }
+  if (/^[A-Za-z0-9+/]+=*$/.test(decrypted.slice(0, 80)) && decrypted.length > 80) {
+    return `data:audio/ogg;base64,${decrypted}`;
+  }
+  return "";
 }
 
 export function safeCode(value: unknown): string {
@@ -149,10 +193,10 @@ export async function attachLiveAssistant(
       }
     }
     // OpenWA documents `from` as the reply address. Never rewrite a private LID.
-    const chatId = serialized(incoming.chatId);
-    const chat = serialized(incoming.from) || chatId;
-    if (incoming.isGroupMsg || incoming.broadcast || (chatId && !isDirectChat(chatId)) || !isDirectChat(chat)) {
-      if (source === "message") console.info("openwa:text-skipped non-direct");
+    const chatId = normalizeDirectChat(serialized(incoming.chatId) || incoming.chatId);
+    const chat = normalizeDirectChat(serialized(incoming.from) || incoming.from) || chatId;
+    if (incoming.isGroupMsg || incoming.broadcast || !chat || (serialized(incoming.chatId) && !chatId)) {
+      if (source === "message") console.info(`openwa:text-skipped non-direct peer=${peerKind(serialized(incoming.from) || incoming.from)}`);
       return;
     }
     if (incoming.isNotification) {
@@ -178,17 +222,25 @@ export async function attachLiveAssistant(
       if (voiceNote) {
         if (!engineConfigured || !client.decryptMedia || !backend.voiceNote) {
           console.warn("openwa:voice-note-unavailable");
+          try { await client.sendText(chat, "J’ai bien reçu votre note vocale, mais l’audio n’est pas encore disponible sur ce canal. Écrivez-moi en texte."); } catch { /* ignore */ }
           return;
         }
-        const decrypted = await client.decryptMedia(incoming);
-        const audio = typeof decrypted === "string" && /^data:audio\/[a-z0-9.+-]+(?:;[^,;]*)*;base64,/i.test(decrypted)
-          ? decrypted
-          : typeof decrypted === "string" && /^[A-Za-z0-9+/]+=*$/.test(decrypted.slice(0, 80))
-            ? `data:audio/ogg;base64,${decrypted}`
-            : "";
+        let decrypted: unknown;
+        try {
+          decrypted = await client.decryptMedia(incoming);
+        } catch (error) {
+          console.warn(`openwa:voice-note-decrypt-threw ${safeCode((error as { code?: unknown } | null)?.code)}`);
+          try { await client.sendText(chat, "Je n’ai pas pu lire cette note vocale. Réessayez ou écrivez-moi en texte."); } catch { /* ignore */ }
+          return;
+        }
+        const audio = audioDataUrl(decrypted);
         if (!audio || audio.length > 6_000_000) {
           const kind = typeof decrypted === "string" ? (/^data:([a-z]+\/[a-z0-9.+-]+)/i.exec(decrypted)?.[1] ?? "text") : typeof decrypted;
-          console.warn(`openwa:voice-note-decrypt-failed shape=${kind} size=${typeof decrypted === "string" ? decrypted.length : 0}`);
+          const size = typeof decrypted === "string" ? decrypted.length
+            : decrypted instanceof Uint8Array ? decrypted.byteLength
+            : typeof Buffer !== "undefined" && Buffer.isBuffer(decrypted) ? decrypted.length : 0;
+          console.warn(`openwa:voice-note-decrypt-failed shape=${kind} size=${size}`);
+          try { await client.sendText(chat, "Je n’ai pas pu lire cette note vocale. Réessayez ou écrivez-moi en texte."); } catch { /* ignore */ }
           return;
         }
         const noteCtx = await backend.context(undefined, chat);

@@ -1,7 +1,9 @@
 import { createRequire } from "node:module";
 import { REALTIME_MODEL, realtimeCallSession } from "../../../packages/nexora-protocol/src/call.ts";
 import { countEvent } from "./diagnostics.ts";
-import { assistantPauseReason, canAnswer, isDirectChat, safeCode, safeStage, type LiveBackend } from "./live-assistant.ts";
+import {
+  assistantPauseReason, canAnswer, normalizeDirectChat, peerKind, safeCode, safeStage, type LiveBackend,
+} from "./live-assistant.ts";
 
 type Snapshot = {
   id: string; generation: string; terminal: boolean; state?: string;
@@ -85,13 +87,13 @@ export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBac
   await Promise.resolve(client.onIncomingCall((call) => {
     countEvent("incomingCall");
     // Temporary diagnostics: confirm the SDK emits the event even when we skip it.
-    console.info(`openwa:voice-call-seen direction=${call.direction} video=${call.video === true} terminal=${call.terminal === true}`);
+    console.info(`openwa:voice-call-seen direction=${call.direction} video=${call.video === true} terminal=${call.terminal === true} peer=${peerKind(call.peer)}`);
     if (call.direction !== "incoming" || call.terminal) return;
     console.info(`openwa:voice-incoming video=${call.video === true}`);
-    const peer = peerId(call.peer);
+    const peer = normalizeDirectChat(peerId(call.peer) || call.peer);
     // Docs: incoming video offers can be answered with audio.
-    if (active || !isDirectChat(peer)) {
-      console.info(`openwa:voice-skipped ${active ? "busy" : "unsupported-peer"}`);
+    if (active || !peer) {
+      console.info(`openwa:voice-skipped ${active ? "busy" : "unsupported-peer"} peer=${peerKind(call.peer)}`);
       return;
     }
     const lifecycle = new AbortController();
@@ -153,7 +155,7 @@ async function runVoice(
     configured.resolve();
     finish.resolve();
   };
-  const setupTimeout = setTimeout(stop, 20_000);
+  const setupTimeout = setTimeout(stop, 45_000);
   const duration = setTimeout(stop, 5 * 60_000);
   stopped.addEventListener("abort", stop, { once: true });
   socket.on("close", stop);
