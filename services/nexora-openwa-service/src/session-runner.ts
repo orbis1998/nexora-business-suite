@@ -54,6 +54,8 @@ export async function syncWhatsAppLinkState(client: LinkProbe) {
   return whatsAppSessionLinked(waState, connectionState);
 }
 
+type QrEvent = { details?: { qr?: string } };
+
 export async function bootOpenWa(env: { [key: string]: string | undefined }): Promise<void> {
   const licenseKey = env["OPENWA_LICENSE_KEY"]?.trim();
   const sessionId = env["OPENWA_SESSION_ID"]?.trim();
@@ -63,7 +65,8 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
   state.label = "Non connecté";
   const executablePath = env["CHROME_PATH"]?.trim();
   const inDocker = env["OPENWA_IN_DOCKER"] === "true";
-  await report(env, sessionId, { status: "starting", qr: null, error: null, connected: false });
+  await verifyCentralSessionId(env, sessionId);
+  await report(env, sessionId, { status: "starting", error: null, connected: false });
   const wa = await import("@open-wa/wa-automate");
   let initialLoad = true;
   wa.setCliOutputSink({
@@ -78,8 +81,7 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
       // duplicate phase update cannot erase the assistant diagnostic below.
       if (update.phase === "client.ready") {
         if (initialLoad) return;
-        markConnected();
-        void report(env, sessionId, { status: "connected", qr: null, error: null, connected: true });
+        void publishLinkState(env, sessionId, state);
         return;
       }
       if (update.phase === "auth.qr") state.connected = false;
@@ -87,20 +89,14 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
       const note = update.phase === "error" ? state.error : `Phase ${update.phase}`;
       void report(env, sessionId, {
         status: update.phase === "error" ? "error" : update.phase === "auth.qr" ? "qr" : "starting",
-        qr: state.qr,
         error: note,
         connected: false,
+        preserveQr: true,
       });
     },
     async qr(payload) {
       if (payload.sessionId && payload.sessionId !== sessionId) return;
-      const image = await qrImage(payload.qr);
-      if (!image) return;
-      state.qr = image;
-      state.connected = false;
-      state.label = "Non connecté";
-      console.error("openwa:qr");
-      await report(env, sessionId, { status: "qr", qr: image, error: null, connected: false });
+      await ingestQrPayload(env, sessionId, payload.qr);
     },
   });
   try {
@@ -111,15 +107,30 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
       ...(executablePath ? { executablePath } : {}),
       ...(inDocker ? { inDocker: true } : {}),
     }));
-    const client = await started as LinkProbe & Parameters<typeof attachLiveAssistant>[0];
+    const client = await started as LinkProbe & Parameters<typeof attachLiveAssistant>[0] & {
+      events?: { on: (name: string, cb: (event: QrEvent) => void) => void };
+    };
     initialLoad = false;
+    try {
+      client.events?.on("launch.auth.qr.generated", (event) => {
+        const raw = event?.details?.qr;
+        if (typeof raw === "string" && raw.trim()) void ingestQrPayload(env, sessionId, raw);
+      });
+      client.events?.on("launch.auth.linkCode.generated", (event) => {
+        const code = (event as { details?: { linkCode?: string } })?.details?.linkCode;
+        if (typeof code === "string" && code.trim()) {
+          state.error = `Code de liaison WhatsApp : ${code.trim()} (sur le téléphone : Appareils liés → Lier avec un code)`;
+          void report(env, sessionId, { status: "qr", error: state.error, connected: false, preserveQr: true });
+        }
+      });
+    } catch {
+      console.warn("openwa:qr-event-listener-unavailable");
+    }
     try {
       client.onStateChanged?.((waState) => {
         console.error(`openwa:wa-state ${typeof waState === "string" ? waState : "unknown"}`);
-        if (waState === "READY") {
-          markConnected();
-          void report(env, sessionId, { status: "connected", qr: null, error: null, connected: true });
-        } else if (waState === "AUTHENTICATING" || waState === "STARTING") {
+        if (waState === "READY") void publishLinkState(env, sessionId, state, true);
+        else if (waState === "AUTHENTICATING" || waState === "STARTING") {
           state.connected = false;
           state.label = "Non connecté";
         }
@@ -134,25 +145,67 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
       console.warn("openwa:assistant-listener-failed");
       diagnostic({ error: "Échec de l’écoute des événements OpenWA." });
     });
-    if (await syncWhatsAppLinkState(client)) {
-      markConnected();
-      await report(env, sessionId, { status: "connected", qr: null, error: null, connected: true });
-    } else {
-      state.connected = false;
-      state.label = "Non connecté";
-      await report(env, sessionId, {
-        status: state.qr ? "qr" : "starting",
-        qr: state.qr,
-        error: state.error,
-        connected: false,
-      });
-    }
+    await publishLinkState(env, sessionId, state, await syncWhatsAppLinkState(client));
   } catch (caught) {
     const message = redact(caught instanceof Error ? caught.message : "La session OpenWA n'a pas démarré").slice(0, 300);
     state.connected = false;
     state.label = "Non connecté";
     state.error = message;
-    await report(env, sessionId, { status: "error", qr: null, error: message, connected: false });
+    await report(env, sessionId, { status: "error", error: message, connected: false });
+  }
+}
+
+async function ingestQrPayload(env: Record<string, string | undefined>, sessionId: string, raw: string) {
+  const image = await qrImage(raw);
+  if (!image) { console.warn("openwa:qr-decode-failed"); return; }
+  state.qr = image;
+  state.connected = false;
+  state.label = "Non connecté";
+  state.error = null;
+  console.error("openwa:qr");
+  await report(env, sessionId, { status: "qr", qr: image, error: null, connected: false });
+}
+
+async function publishLinkState(
+  env: Record<string, string | undefined>,
+  sessionId: string,
+  live: LiveState,
+  linked?: boolean,
+) {
+  if (linked) {
+    markConnected();
+    await report(env, sessionId, { status: "connected", error: null, connected: true, clearQr: true });
+    return;
+  }
+  live.connected = false;
+  live.label = "Non connecté";
+  await report(env, sessionId, {
+    status: live.qr ? "qr" : "starting",
+    qr: live.qr ?? undefined,
+    error: live.error,
+    connected: false,
+    preserveQr: !live.qr,
+  });
+}
+
+async function verifyCentralSessionId(env: Record<string, string | undefined>, sessionId: string) {
+  const url = supabaseUrl(env);
+  const key = supabaseKey(env);
+  if (!url || !key) {
+    console.warn("openwa:session-verify-skipped missing-supabase");
+    return;
+  }
+  const response = await fetch(
+    `${url}/rest/v1/whatsapp_accounts?scope=eq.central&select=session_id,phone`,
+    { headers: restHeaders(key), signal: AbortSignal.timeout(8_000) },
+  );
+  if (!response.ok) { console.warn(`openwa:session-verify-failed HTTP ${response.status}`); return; }
+  const rows = await response.json() as { session_id?: string; phone?: string }[];
+  const row = rows[0];
+  if (!row?.session_id) { console.warn("openwa:session-verify-no-central-account"); return; }
+  if (row.session_id !== sessionId) {
+    console.error(`openwa:session-id-mismatch railway=${sessionId} admin=${row.session_id}`);
+    state.error = "OPENWA_SESSION_ID ne correspond pas à l'identifiant affiché dans Admin → WhatsApp central.";
   }
 }
 
@@ -190,34 +243,64 @@ async function qrImage(value: string): Promise<string | null> {
   }
 }
 
-async function report(
-  env: { [key: string]: string | undefined },
-  sessionId: string,
-  patch: { status: string; qr: string | null; error: string | null; connected: boolean },
-) {
-  const url = (env["SUPABASE_URL"] || env["VITE_SUPABASE_URL"])?.trim().replace(/\/+$/, "");
-  const key = env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
-  if (!url || !key) return;
-  const headers = {
+function supabaseUrl(env: Record<string, string | undefined>) {
+  return (env["SUPABASE_URL"] || env["VITE_SUPABASE_URL"])?.trim().replace(/\/+$/, "");
+}
+
+function supabaseKey(env: Record<string, string | undefined>) {
+  return env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+}
+
+function restHeaders(key: string) {
+  return {
     apikey: key,
     Authorization: `Bearer ${key}`,
     "Content-Type": "application/json",
     Prefer: "return=minimal",
   };
+}
+
+async function report(
+  env: { [key: string]: string | undefined },
+  sessionId: string,
+  patch: {
+    status: string;
+    qr?: string | null;
+    error: string | null;
+    connected: boolean;
+    preserveQr?: boolean;
+    clearQr?: boolean;
+  },
+) {
+  const url = supabaseUrl(env);
+  const key = supabaseKey(env);
+  if (!url || !key) return;
+  const headers = restHeaders(key);
   const when = patch.connected ? new Date().toISOString() : null;
-  const expires = patch.qr ? new Date(Date.now() + 90_000).toISOString() : null;
-  await fetch(`${url}/rest/v1/whatsapp_sessions?session_id=eq.${encodeURIComponent(sessionId)}`, {
+  const body: Record<string, string | null> = {
+    status: patch.status,
+    process_ref: `openwa=${deploymentRevision(env)}`,
+    last_error: patch.error,
+    connected_at: when,
+  };
+  if (patch.connected || patch.clearQr) {
+    body.qr_text = null;
+    body.qr_expires_at = null;
+  } else if (patch.qr) {
+    body.qr_text = patch.qr;
+    body.qr_expires_at = new Date(Date.now() + 300_000).toISOString();
+  } else if (patch.preserveQr) {
+    // Keep existing qr_text in Supabase.
+  } else {
+    body.qr_text = null;
+    body.qr_expires_at = null;
+  }
+  const sessionFilter = await centralSessionFilter(url, key, sessionId);
+  await fetch(`${url}/rest/v1/whatsapp_sessions?${sessionFilter}`, {
     method: "PATCH",
     headers,
-    signal: AbortSignal.timeout(5_000),
-    body: JSON.stringify({
-      status: patch.status,
-      process_ref: `openwa=${deploymentRevision(env)}`,
-      qr_text: patch.qr,
-      qr_expires_at: expires,
-      last_error: patch.error,
-      connected_at: when,
-    }),
+    signal: AbortSignal.timeout(8_000),
+    body: JSON.stringify(body),
   }).then((response) => {
     if (!response.ok) console.error(`openwa:session-update ${response.status}`);
   }).catch(() => console.error("openwa:session-update failed"));
@@ -232,6 +315,24 @@ async function report(
   }).then((response) => {
     if (!response.ok) console.error(`openwa:account-update ${response.status}`);
   }).catch(() => console.error("openwa:account-update failed"));
+}
+
+async function centralSessionFilter(url: string, key: string, sessionId: string) {
+  const response = await fetch(
+    `${url}/rest/v1/whatsapp_accounts?scope=eq.central&select=id,session_id`,
+    { headers: restHeaders(key), signal: AbortSignal.timeout(8_000) },
+  );
+  if (response.ok) {
+    const rows = await response.json() as { id?: string; session_id?: string }[];
+    const central = rows[0];
+    if (central?.id) {
+      if (central.session_id && central.session_id !== sessionId) {
+        console.error(`openwa:session-patch-via-account admin=${central.session_id} railway=${sessionId}`);
+      }
+      return `account_id=eq.${encodeURIComponent(central.id)}`;
+    }
+  }
+  return `session_id=eq.${encodeURIComponent(sessionId)}`;
 }
 
 export function redact(text: string) {

@@ -92,7 +92,11 @@ function CentralWhatsappPage() {
           ) : status?.qr ? (
             <p className="mt-3 break-all text-xs">{status.qr}</p>
           ) : (
-            <p className="mt-3 text-sm text-muted-foreground">Le QR apparaîtra ici lorsque OpenWA en émet un. Il n'existe pas d'autre adresse : le conteneur n'ouvre pas de tableau de bord. Cette page se rafraîchit toute seule.</p>
+            <p className="mt-3 text-sm text-muted-foreground">
+              {status?.session_status === "qr" || status?.session_status === "starting"
+                ? "OpenWA prépare le QR ou un code de liaison. La page se rafraîchit toutes les 5 s."
+                : "Le QR apparaîtra ici lorsque OpenWA en émet un. Vérifiez que OPENWA_SESSION_ID sur Railway est identique à l'identifiant de session ci-contre."}
+            </p>
           )}
           <p className="mt-4 text-sm text-muted-foreground">Moteur IA : les réglages sont dans Assistant. Le worker Redis n'est pas démarré.</p>
         </Panel>
