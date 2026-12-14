@@ -42,6 +42,21 @@ describe("OpenWA session boundary", () => {
     expect(() => assertSameBusiness("a", "b")).toThrow(/Accès refusé/);
   });
 
+  it("does not treat OpenWA client.ready as a linked WhatsApp session", async () => {
+    const { syncWhatsAppLinkState, whatsAppSessionLinked } = await import("../../services/nexora-openwa-service/src/session-runner.ts");
+    expect(whatsAppSessionLinked("AUTHENTICATING", undefined)).toBe(false);
+    expect(whatsAppSessionLinked("READY", undefined)).toBe(true);
+    expect(whatsAppSessionLinked(undefined, "CONNECTED")).toBe(true);
+    await expect(syncWhatsAppLinkState({
+      getState: () => "AUTHENTICATING",
+      getConnectionState: async () => "UNPAIRED",
+    })).resolves.toBe(false);
+    await expect(syncWhatsAppLinkState({
+      getState: () => "READY",
+      getConnectionState: async () => "CONNECTED",
+    })).resolves.toBe(true);
+  });
+
   it("builds a private create() payload for 5.15.2", () => {
     const options = buildOpenWaCreateOptions({
       sessionId: "nx1234567890abcdef",

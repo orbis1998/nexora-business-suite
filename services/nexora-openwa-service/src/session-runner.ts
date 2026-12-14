@@ -30,6 +30,30 @@ export function openWaQr(): string | null {
   return state.connected ? null : state.qr;
 }
 
+type LinkProbe = {
+  getState?: () => string;
+  getConnectionState?: () => Promise<string>;
+  onStateChanged?: (cb: (waState: string) => void | Promise<void>) => unknown;
+};
+
+export function whatsAppSessionLinked(waState: string | undefined, connectionState: string | undefined) {
+  if (waState === "READY") return true;
+  const conn = connectionState?.trim();
+  return Boolean(conn && /^(CONNECTED|OPEN|SYNCED)$/i.test(conn));
+}
+
+export async function syncWhatsAppLinkState(client: LinkProbe) {
+  let waState: string | undefined;
+  let connectionState: string | undefined;
+  try {
+    waState = client.getState?.();
+  } catch { /* session not ready */ }
+  try {
+    connectionState = await client.getConnectionState?.();
+  } catch { /* optional */ }
+  return whatsAppSessionLinked(waState, connectionState);
+}
+
 export async function bootOpenWa(env: { [key: string]: string | undefined }): Promise<void> {
   const licenseKey = env["OPENWA_LICENSE_KEY"]?.trim();
   const sessionId = env["OPENWA_SESSION_ID"]?.trim();
@@ -87,19 +111,42 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
       ...(executablePath ? { executablePath } : {}),
       ...(inDocker ? { inDocker: true } : {}),
     }));
-    const client = await started;
+    const client = await started as LinkProbe & Parameters<typeof attachLiveAssistant>[0];
     initialLoad = false;
-    markConnected();
-    const connected = report(env, sessionId, { status: "connected", qr: null, error: null, connected: true });
+    try {
+      client.onStateChanged?.((waState) => {
+        console.error(`openwa:wa-state ${typeof waState === "string" ? waState : "unknown"}`);
+        if (waState === "READY") {
+          markConnected();
+          void report(env, sessionId, { status: "connected", qr: null, error: null, connected: true });
+        } else if (waState === "AUTHENTICATING" || waState === "STARTING") {
+          state.connected = false;
+          state.label = "Non connecté";
+        }
+      });
+    } catch {
+      console.warn("openwa:state-listener-unavailable");
+    }
     const diagnostic = (result: AssistantReport) => {
-      void connected.then(() => reportAssistant(env, sessionId, result))
-        .catch(() => console.warn("openwa:assistant-report-failed"));
+      void reportAssistant(env, sessionId, result).catch(() => console.warn("openwa:assistant-report-failed"));
     };
     await attachLiveAssistant(client, env, sessionId, fetch, diagnostic).catch(() => {
       console.warn("openwa:assistant-listener-failed");
       diagnostic({ error: "Échec de l’écoute des événements OpenWA." });
     });
-    await connected;
+    if (await syncWhatsAppLinkState(client)) {
+      markConnected();
+      await report(env, sessionId, { status: "connected", qr: null, error: null, connected: true });
+    } else {
+      state.connected = false;
+      state.label = "Non connecté";
+      await report(env, sessionId, {
+        status: state.qr ? "qr" : "starting",
+        qr: state.qr,
+        error: state.error,
+        connected: false,
+      });
+    }
   } catch (caught) {
     const message = redact(caught instanceof Error ? caught.message : "La session OpenWA n'a pas démarré").slice(0, 300);
     state.connected = false;
