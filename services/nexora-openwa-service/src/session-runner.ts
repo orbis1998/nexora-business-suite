@@ -1,3 +1,4 @@
+import { resetSessionOnce } from "./session-reset.ts";
 import { createRequire } from "node:module";
 import { deploymentRevision } from "../../../packages/nexora-protocol/src/health.ts";
 import { buildOpenWaCreateOptions } from "../../../packages/nexora-protocol/src/openwa-options.ts";
@@ -65,6 +66,12 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
   state.label = "Non connecté";
   const executablePath = env["CHROME_PATH"]?.trim();
   const inDocker = env["OPENWA_IN_DOCKER"] === "true";
+  try {
+    const outcome = await resetSessionOnce(sessionDataPath, env["OPENWA_RESET_SESSION"]);
+    if (outcome === "reset") console.warn("openwa:session-data-reset");
+  } catch {
+    console.warn("openwa:session-data-reset-failed");
+  }
   await verifyCentralSessionId(env, sessionId);
   await report(env, sessionId, { status: "starting", error: null, connected: false });
   const wa = await import("@open-wa/wa-automate");
