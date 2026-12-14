@@ -282,6 +282,42 @@ describe("central WhatsApp live integration", () => {
     expect(calls).toContain("/rest/v1/rpc/central_finish_text");
   });
 
+  it("accepts inbound PTT on onAnyMessage when fromMe is unset", async () => {
+    const settings = { enabled: true, instructions: "", previous_reply: null, daily_limit: null, tokens_used: 0 };
+    let receiveAny: Parameters<NonNullable<Parameters<typeof attachLiveAssistant>[0]["onAnyMessage"]>>[0] = () => undefined;
+    const http = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith("central_assistant_context")) return Response.json(settings);
+      if (path.endsWith("central_receive_text")) {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ p_body: "Salut" });
+        return Response.json("conversation");
+      }
+      if (path.endsWith("/whatsapp/voice-note")) {
+        return Response.json({
+          configured: true, transcript: "Salut", text: "Réponse", model: "test",
+          usage: { input_tokens: 1, output_tokens: 1 }, audio: null,
+        });
+      }
+      if (path.endsWith("/whatsapp/status")) return Response.json({ text: true, voice: true, catalog: true });
+      if (path.endsWith("central_finish_text")) return Response.json(null);
+      throw new Error(`Unexpected ${path}`);
+    });
+    const sendText = vi.fn(async () => "text-id");
+    await attachLiveAssistant({
+      onMessage(cb) { return { active: true }; },
+      onAnyMessage(cb) { receiveAny = cb; return { active: true }; },
+      onCallState() {}, onIncomingCall() {},
+      sendText, decryptMedia: async () => "data:audio/ogg;base64,AAAA",
+    }, {
+      SUPABASE_URL: "https://db.example.test", SUPABASE_SERVICE_ROLE_KEY: "test",
+      NEXORA_AI_ENGINE_URL: "http://engine.example.test", NEXORA_INTERSERVICE_TOKEN: "test",
+    }, "nx1234567890abcdef", http);
+    receiveAny({
+      id: "voice-any", from: "123456789@lid", type: "ptt", isMedia: true, mimetype: "audio/ogg; codecs=opus",
+    });
+    await vi.waitFor(() => expect(sendText).toHaveBeenCalledWith("123456789@lid", "Réponse"));
+  });
+
   it("treats OpenWA audio+ogg voice notes as PTT even when type is audio", async () => {
     const settings = { enabled: true, instructions: "", previous_reply: null, daily_limit: null, tokens_used: 0 };
     let receive: Parameters<Parameters<typeof attachLiveAssistant>[0]["onMessage"]>[0] = () => undefined;

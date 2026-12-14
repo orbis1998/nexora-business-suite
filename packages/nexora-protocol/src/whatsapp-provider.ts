@@ -1,6 +1,6 @@
 /** Contract for the single central OpenWA 5.15.1 session. This implementation does not open a socket. */
 
-export const OPENWA_ENGINE = "openwa-5.15.1" as const;
+export const OPENWA_ENGINE = "openwa-5.15.2" as const;
 
 export type ProviderHealth = {
   engine: typeof OPENWA_ENGINE;

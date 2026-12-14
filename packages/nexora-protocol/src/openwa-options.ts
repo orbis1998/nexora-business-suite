@@ -19,6 +19,7 @@ export type OpenWaCreateOptions = {
   useChromium?: true;
   chromiumArgs?: string[];
   browser?: { source: "system"; kind: "chromium"; download: "never" };
+  calling?: { preparationTimeoutMs: number };
 };
 
 export function buildOpenWaCreateOptions(input: {
@@ -51,7 +52,9 @@ export function buildOpenWaCreateOptions(input: {
       useChromium: true,
       chromiumArgs: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
       browser: { source: "system", kind: "chromium", download: "never" },
+      calling: { preparationTimeoutMs: 45_000 },
     };
   }
+  if (!options.calling) options = { ...options, calling: { preparationTimeoutMs: 45_000 } };
   return options;
 }

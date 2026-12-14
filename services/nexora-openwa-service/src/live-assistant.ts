@@ -11,8 +11,9 @@ type Incoming = {
   type?: string; mimetype?: string | undefined; body?: string | undefined; content?: string | undefined;
 };
 type TextClient = {
-  onMessage(cb: (message: Incoming) => void): { active: boolean };
-  onAnyMessage?(cb: (message: Incoming) => void): { active: boolean };
+  onMessage(cb: (message: Incoming) => void): unknown | Promise<unknown>;
+  onAnyMessage?(cb: (message: Incoming) => void): unknown | Promise<unknown>;
+  onEvent?(cb: (event: { type?: string }) => void): { active: boolean };
   sendText(chat: string, text: string): Promise<string>;
   decryptMedia?(message: Incoming): Promise<string>;
   sendPtt?(chat: string, file: string): Promise<string>;
@@ -134,10 +135,18 @@ export async function attachLiveAssistant(
       + `mime=${mime.includes("audio") || mime.includes("ogg") || mime.includes("opus") ? "audio" : mime ? "other" : "none"}`,
     );
     if (incoming.fromMe || keyFromMe || incoming.self === "out" || id?.startsWith("true_")) return;
-    // The optional second bridge also receives our own sends: require explicit inbound evidence.
-    if (source === "any" && incoming.fromMe !== false && incoming.self !== "in" && !id?.startsWith("false_")) {
-      console.info(`openwa:msg-skipped direction-uncertain source=${source} type=${safeMsgType(incoming.type)}`);
-      return;
+    const voiceHint = incoming.type === "ptt" || incoming.type === "audio"
+      || (incoming.isMedia === true && (mime.includes("ogg") || mime.includes("opus") || mime.startsWith("audio/")));
+  // onAnyMessage often omits fromMe on inbound PTT; only drop explicit outbound evidence.
+    const outboundOnAny = incoming.fromMe === true || incoming.self === "out" || id?.startsWith("true_");
+    const inboundOnAny = incoming.fromMe === false || incoming.self === "in" || id?.startsWith("false_");
+    if (source === "any" && !inboundOnAny) {
+      if (voiceHint && !outboundOnAny) {
+        console.info(`openwa:msg-accept-ptt-uncertain source=${source} type=${safeMsgType(incoming.type)}`);
+      } else {
+        console.info(`openwa:msg-skipped direction-uncertain source=${source} type=${safeMsgType(incoming.type)}`);
+        return;
+      }
     }
     // OpenWA documents `from` as the reply address. Never rewrite a private LID.
     const chatId = serialized(incoming.chatId);
@@ -224,19 +233,30 @@ export async function attachLiveAssistant(
       if (queue.get(chat) === pending) queue.delete(chat);
     });
   }
-  const listener = client.onMessage((incoming) => receive(incoming, "message"));
-  let anyActive = false;
+  const calls = env["OPENWA_AI_CALLS_ENABLED"]?.trim().toLowerCase();
+  const voiceEnabled = calls === "true" || (!calls && railway);
+  if (voiceEnabled) await attachVoiceAssistant(client, backend);
+  else console.info("openwa:voice-disabled");
+  const messageHandle = await Promise.resolve(client.onMessage((incoming) => receive(incoming, "message")));
+  let anyHandle: { active?: boolean } | undefined;
   try {
-    anyActive = client.onAnyMessage?.((incoming) => receive(incoming, "any")).active ?? false;
+    anyHandle = await Promise.resolve(client.onAnyMessage?.((incoming) => receive(incoming, "any")));
   } catch { console.warn("openwa:any-listener-unavailable"); }
-  if (!listener.active && !anyActive) throw new Error("Écoute WhatsApp indisponible");
-  console.log("openwa:text-listener-ready");
+  const messageActive = messageHandle && typeof messageHandle === "object" && "active" in messageHandle
+    ? messageHandle.active !== false : true;
+  const anyActive = anyHandle?.active ?? false;
+  if (!messageActive && !anyActive) throw new Error("Écoute WhatsApp indisponible");
+  try {
+    client.onEvent?.((event) => {
+      const type = typeof event?.type === "string" ? event.type : "";
+      if (/call|ptt|audio|voice/i.test(type)) console.info(`openwa:wa-event type=${type.slice(0, 48)}`);
+    });
+  } catch { console.warn("openwa:event-listener-unavailable"); }
+  console.log("openwa:text-listener-ready sdk=5.15.2");
   startHeartbeat(client);
   void backend.context().then((ctx) => {
     console.info(`openwa:assistant-context ${canAnswer(ctx) ? "enabled" : assistantPauseReason(ctx)}`);
   }).catch((error: unknown) => console.warn(`openwa:assistant-context-failed ${safeStage(error)}`));
-  const calls = env["OPENWA_AI_CALLS_ENABLED"]?.trim().toLowerCase();
-  const voiceEnabled = calls === "true" || (!calls && railway);
   async function checkEngine(attempt = 0) {
     try {
       const status = await ai<EngineStatus>("/whatsapp/status", {}, 5_000);
@@ -259,8 +279,6 @@ export async function attachLiveAssistant(
   }
   if (!engineConfigured) return;
   void checkEngine();
-  if (voiceEnabled) await attachVoiceAssistant(client, backend);
-  else console.info("openwa:voice-disabled");
 }
 
 export function canAnswer(ctx: LiveContext | null): ctx is LiveContext {

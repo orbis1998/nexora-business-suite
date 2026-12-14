@@ -189,7 +189,7 @@ describe("delivery and tools", () => {
     expect(withinDailyTokenLimit(0, null)).toBe(true);
     const provider = pendingWhatsappProvider(false);
     expect(provider.health()).toEqual({
-      engine: "openwa-5.15.1",
+      engine: "openwa-5.15.2",
       connected: false,
       label: "En attente de configuration",
       qr: null,
