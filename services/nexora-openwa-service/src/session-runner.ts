@@ -169,9 +169,12 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
     });
     const server = new wa.WAServer(config);
     mountNexoraRoutes(server.getApp(), env, apiKey);
-    console.error(`openwa:easy-api-start host=${host} port=${port} dashboard=true`);
+    console.error(`openwa:easy-api-start host=${host} port=${port} dashboard=true dashboardPort=${port}`);
     await server.start();
     console.error("openwa:easy-api-ready paths=/dashboard/ /dashboard/calls /api-docs/");
+    console.error(
+      `openwa:neo-hint open https://<railway-domain>/dashboard/ then enter OPENWA_API_KEY (dark login screen is normal)`,
+    );
 
     const browserPath = executablePath || "(openwa-default)";
     console.error(`openwa:create-begin docker=${inDocker} browser=${browserPath}`);

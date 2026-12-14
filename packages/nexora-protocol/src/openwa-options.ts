@@ -22,6 +22,8 @@ export type OpenWaCreateOptions = {
   calling?: { preparationTimeoutMs: number };
   host?: string;
   port?: number;
+  /** Same as API port on Railway — Neo is served under /dashboard/ on that port, not a sidecar. */
+  dashboardPort?: number;
   apiKey?: string;
   dashboard?: boolean;
   ezqr?: boolean;
@@ -82,7 +84,9 @@ export function buildOpenWaCreateOptions(input: {
   const host = input.host?.trim();
   if (host) options = { ...options, host };
   if (typeof input.port === "number" && Number.isFinite(input.port) && input.port > 0) {
-    options = { ...options, port: Math.trunc(input.port) };
+    const port = Math.trunc(input.port);
+    // Keep Neo on the public Railway port (not default sidecar 3000).
+    options = { ...options, port, dashboardPort: port };
   }
   const apiKey = input.apiKey?.trim();
   if (apiKey && apiKey.length >= 8) options = { ...options, apiKey };

@@ -109,6 +109,7 @@ describe("OpenWA session boundary", () => {
     });
     expect(easy.dashboard).toBe(true);
     expect(easy.port).toBe(8787);
+    expect(easy.dashboardPort).toBe(8787);
     expect(easy.apiKey).toBe("test-api-key-ok");
     expect(options.deleteSessionDataOnLogout).toBe(false);
     expect(options.sessionDataPath).toBe("/data");
