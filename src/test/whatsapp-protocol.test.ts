@@ -83,12 +83,16 @@ describe("OpenWA session boundary", () => {
       sessionId: "nx1234567890abcdef",
       sessionDataPath: "/data",
       licenseKey: "secret-not-for-git",
-      executablePath: "/usr/bin/chromium",
+      executablePath: "/usr/bin/google-chrome-stable",
       inDocker: true,
     });
     expect(docker.inDocker).toBe(true);
+    expect(docker.useChrome).toBe(true);
+    expect(docker.browser?.kind).toBe("chrome");
     expect(docker.chromiumArgs).toContain("--no-sandbox");
-    expect(docker.executablePath).toBe("/usr/bin/chromium");
+    expect(docker.chromiumArgs).toContain("--use-fake-ui-for-media-stream");
+    expect(docker.chromiumArgs).toContain("--autoplay-policy=no-user-gesture-required");
+    expect(docker.executablePath).toBe("/usr/bin/google-chrome-stable");
     expect(docker.qrLogSkip).toBe(false);
     expect(options.deleteSessionDataOnLogout).toBe(false);
     expect(options.sessionDataPath).toBe("/data");

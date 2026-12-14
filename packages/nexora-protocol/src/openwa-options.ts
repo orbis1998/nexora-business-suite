@@ -5,6 +5,11 @@ import { assertOneSession } from "./session.ts";
  * The license value is supplied by the process environment and is not written here.
  * Calling needs licenseKey only; streams are attached at accept() time (docs/guides/calls).
  * 5.15.2 restores portable session checkpoints after WhatsApp identity API changes.
+ *
+ * Docker uses Google Chrome (not Debian Chromium): OpenWA docs say Chrome carries the
+ * media codecs calling needs; Chromium often strips them. Extra chromiumArgs only append
+ * to OpenWA defaults — they cannot undo --disable-3d-apis, but fake-ui/autoplay unlock
+ * getUserMedia so WhatsApp Web can surface linked-device call offers.
  */
 export type OpenWaCreateOptions = {
   sessionId: string;
@@ -16,11 +21,22 @@ export type OpenWaCreateOptions = {
   licenseKey?: string;
   executablePath?: string;
   inDocker?: true;
+  useChrome?: true;
   useChromium?: true;
   chromiumArgs?: string[];
-  browser?: { source: "system"; kind: "chromium"; download: "never" };
+  browser?: { source: "system"; kind: "chrome" | "chromium"; download: "never" };
   calling?: { preparationTimeoutMs: number };
 };
+
+/** Extra flags appended after OpenWA defaults — required for headless WhatsApp calling. */
+export const OPENWA_CALLING_BROWSER_ARGS = [
+  "--no-sandbox",
+  "--disable-dev-shm-usage",
+  "--disable-gpu",
+  "--autoplay-policy=no-user-gesture-required",
+  "--use-fake-ui-for-media-stream",
+  "--use-fake-device-for-media-stream",
+] as const;
 
 export function buildOpenWaCreateOptions(input: {
   sessionId: string;
@@ -49,9 +65,10 @@ export function buildOpenWaCreateOptions(input: {
     options = {
       ...options,
       inDocker: true,
-      useChromium: true,
-      chromiumArgs: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
-      browser: { source: "system", kind: "chromium", download: "never" },
+      // Chrome (not Chromium): proprietary + full media stack for WhatsApp WebRTC calling.
+      useChrome: true,
+      chromiumArgs: [...OPENWA_CALLING_BROWSER_ARGS],
+      browser: { source: "system", kind: "chrome", download: "never" },
       calling: { preparationTimeoutMs: 45_000 },
     };
   }

@@ -8,4 +8,4 @@ healthcheckTimeout = 120
 restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 3
 
-# Chromium is killed below about 2 GB. Set the service memory limit to 2048 MB in Railway.
+# Google Chrome (calling media stack) is killed below ~2 GB. Set service memory to 2048 MB+.

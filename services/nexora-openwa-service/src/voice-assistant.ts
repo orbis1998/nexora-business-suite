@@ -21,6 +21,8 @@ type IncomingCall = Snapshot & {
 export type VoiceClient = {
   getCallCapabilities?: () => Promise<{ control: boolean; audio: boolean; video?: boolean }>;
   getLicenseFeatures?: () => Promise<{ status: string; features?: Record<string, boolean> }>;
+  getActiveCall?: () => Promise<{ id?: string; state?: string; direction?: string } | null>;
+  evaluate?: <Arg, Ret>(fn: (arg: Arg) => Ret | Promise<Ret>, arg: Arg) => Promise<Ret>;
   onIncomingCall(cb: (call: IncomingCall) => void): unknown | Promise<unknown>;
   onCallState(cb: (call: Snapshot) => void): unknown | Promise<unknown>;
 };
@@ -114,6 +116,38 @@ export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBac
     const calls = features["audio"] === true || features["calls"] === true || features["calling"] === true;
     console.info(`openwa:license-calls ${calls} features=${featureKeys}`);
   }).catch(() => console.warn("openwa:license-status-unavailable"));
+  // One-shot: if RTCPeerConnection / getUserMedia are missing, WhatsApp never emits call offers.
+  void probeCallMedia(client);
+  // Poll native active call — catches offers if listeners miss a reload race.
+  const poll = setInterval(() => {
+    void client.getActiveCall?.().then((call) => {
+      if (!call) return;
+      const state = typeof call.state === "string" && /^[a-z_]{1,32}$/i.test(call.state) ? call.state : "unset";
+      const direction = call.direction === "incoming" || call.direction === "outgoing" ? call.direction : "unknown";
+      console.info(`openwa:voice-active-poll state=${state} direction=${direction} tracked=${Boolean(active)}`);
+      if (!active && call.direction === "incoming" && (state === "ringing" || state === "connecting")) {
+        console.warn("openwa:voice-active-poll-untracked");
+      }
+    }).catch(() => undefined);
+  }, 15_000);
+  poll.unref?.();
+}
+
+async function probeCallMedia(client: VoiceClient) {
+  if (!client.evaluate) {
+    console.warn("openwa:call-media-probe-unavailable");
+    return;
+  }
+  try {
+    const probe = await client.evaluate((_unused: undefined) => {
+      const rtc = typeof RTCPeerConnection === "function";
+      const media = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
+      return { rtc, media };
+    }, undefined);
+    console.info(`openwa:call-media-probe rtc=${probe.rtc === true} getUserMedia=${probe.media === true}`);
+  } catch {
+    console.warn("openwa:call-media-probe-failed");
+  }
 }
 
 async function runVoice(
