@@ -34,8 +34,9 @@ export const OPENWA_CALLING_BROWSER_ARGS = [
   "--disable-dev-shm-usage",
   "--disable-gpu",
   "--autoplay-policy=no-user-gesture-required",
+  // Bypass mic permission prompts. Do not add --use-fake-device-for-media-stream:
+  // that replaces real WebRTC capture and can stop WhatsApp from offering linked-device calls.
   "--use-fake-ui-for-media-stream",
-  "--use-fake-device-for-media-stream",
 ] as const;
 
 export function buildOpenWaCreateOptions(input: {

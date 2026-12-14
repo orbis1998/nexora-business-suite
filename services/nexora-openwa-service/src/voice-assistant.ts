@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { REALTIME_MODEL, realtimeCallSession } from "../../../packages/nexora-protocol/src/call.ts";
-import { countEvent } from "./diagnostics.ts";
+import { countEvent, setCallHealthProbe } from "./diagnostics.ts";
 import {
   assistantPauseReason, canAnswer, normalizeDirectChat, peerKind, safeCode, safeStage, type LiveBackend,
 } from "./live-assistant.ts";
@@ -116,8 +116,16 @@ export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBac
     const calls = features["audio"] === true || features["calls"] === true || features["calling"] === true;
     console.info(`openwa:license-calls ${calls} features=${featureKeys}`);
   }).catch(() => console.warn("openwa:license-status-unavailable"));
-  // One-shot: if RTCPeerConnection / getUserMedia are missing, WhatsApp never emits call offers.
-  void probeCallMedia(client);
+  void probeCallMedia(client).then((line) => {
+    if (line) console.info(`openwa:call-media-probe ${line}`);
+  });
+  setCallHealthProbe(async () => {
+    const caps = await client.getCallCapabilities?.().catch(() => null);
+    const page = await probeCallMedia(client);
+    const control = caps?.control === true;
+    const audio = caps?.audio === true;
+    return `caps=${control && audio ? "ok" : `control=${control}:audio=${audio}`} ${page ?? "page=unavailable"}`;
+  });
   // Poll native active call — catches offers if listeners miss a reload race.
   const poll = setInterval(() => {
     void client.getActiveCall?.().then((call) => {
@@ -133,20 +141,28 @@ export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBac
   poll.unref?.();
 }
 
-async function probeCallMedia(client: VoiceClient) {
+/** Page-side calling bridge + WebRTC. Returns a compact log fragment (no PII). */
+async function probeCallMedia(client: VoiceClient): Promise<string | null> {
   if (!client.evaluate) {
     console.warn("openwa:call-media-probe-unavailable");
-    return;
+    return null;
   }
   try {
     const probe = await client.evaluate((_unused: undefined) => {
       const rtc = typeof RTCPeerConnection === "function";
       const media = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
-      return { rtc, media };
+      const host = typeof (globalThis as { __openwaCallsHost?: unknown }).__openwaCallsHost === "function";
+      const provider = (globalThis as { __OPENWA_CALLS__?: Record<string, unknown> }).__OPENWA_CALLS__;
+      const methods = provider && typeof provider === "object"
+        ? Object.keys(provider).filter((key) => typeof provider[key] === "function").slice(0, 12).sort().join(",")
+        : "";
+      return { rtc, media, host, provider: Boolean(provider), methods };
     }, undefined);
-    console.info(`openwa:call-media-probe rtc=${probe.rtc === true} getUserMedia=${probe.media === true}`);
+    return `rtc=${probe.rtc === true} gUM=${probe.media === true} host=${probe.host === true} ` +
+      `provider=${probe.provider === true} methods=${probe.methods || "none"}`;
   } catch {
     console.warn("openwa:call-media-probe-failed");
+    return null;
   }
 }
 

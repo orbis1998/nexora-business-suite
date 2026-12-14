@@ -3,11 +3,18 @@
 const counts = { message: 0, any: 0, voiceNote: 0, incomingCall: 0, callState: 0 };
 let lastBeat = Date.now();
 let timer: ReturnType<typeof setInterval> | undefined;
+let lastWaState = "unknown";
+let callHealth: (() => Promise<string>) | undefined;
 
 export type DiagKind = keyof typeof counts;
 
 export function countEvent(kind: DiagKind) {
   counts[kind] += 1;
+}
+
+/** Optional one-line call-stack probe appended to each heartbeat (no PII). */
+export function setCallHealthProbe(probe?: () => Promise<string>) {
+  callHealth = probe;
 }
 
 type StateClient = {
@@ -24,7 +31,10 @@ function safeState(value: unknown): string {
 export function startHeartbeat(client: StateClient, every = 60_000) {
   if (timer) return;
   try {
-    client.onStateChanged?.((state) => console.info(`openwa:state-changed ${safeState(state)}`));
+    client.onStateChanged?.((state) => {
+      lastWaState = safeState(state);
+      console.info(`openwa:state-changed ${lastWaState}`);
+    });
   } catch { console.warn("openwa:state-listener-unavailable"); }
   timer = setInterval(() => {
     const seconds = Math.round((Date.now() - lastBeat) / 1000);
@@ -32,12 +42,24 @@ export function startHeartbeat(client: StateClient, every = 60_000) {
     const line = `message=${counts.message} any=${counts.any} voice_note=${counts.voiceNote} ` +
       `incoming_call=${counts.incomingCall} call_state=${counts.callState} window=${seconds}s`;
     for (const key of Object.keys(counts) as DiagKind[]) counts[key] = 0;
-    const read = client.getConnectionState?.();
-    if (!read) { console.info(`openwa:heartbeat ${line} connection=unsupported`); return; }
-    const timeout = new Promise<string>((resolve) => setTimeout(() => resolve("timeout"), 8_000).unref());
-    void Promise.race([read.then(safeState), timeout])
-      .catch(() => "error")
-      .then((state) => console.info(`openwa:heartbeat ${line} connection=${state}`));
+    // Prefer live WA state from onStateChanged — getConnectionState often throws "error" on 5.15.2.
+    const connection = lastWaState !== "unknown" && lastWaState !== "unavailable"
+      ? lastWaState
+      : "unset";
+    void (async () => {
+      let calls = "calls=unchecked";
+      if (callHealth) {
+        try {
+          calls = await Promise.race([
+            callHealth(),
+            new Promise<string>((resolve) => setTimeout(() => resolve("calls=timeout"), 8_000).unref()),
+          ]);
+        } catch {
+          calls = "calls=error";
+        }
+      }
+      console.info(`openwa:heartbeat ${line} connection=${connection} ${calls}`);
+    })();
   }, every);
   timer.unref();
 }
@@ -45,4 +67,5 @@ export function startHeartbeat(client: StateClient, every = 60_000) {
 export function stopHeartbeat() {
   if (timer) clearInterval(timer);
   timer = undefined;
+  callHealth = undefined;
 }

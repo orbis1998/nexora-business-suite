@@ -142,7 +142,8 @@ export async function bootOpenWa(env: { [key: string]: string | undefined }): Pr
     },
   });
   try {
-    console.error("openwa:create-begin");
+    const browserPath = executablePath || "(openwa-default)";
+    console.error(`openwa:create-begin docker=${inDocker} browser=${browserPath}`);
     const started = wa.create(buildOpenWaCreateOptions({
       sessionId,
       sessionDataPath,

@@ -92,6 +92,7 @@ describe("OpenWA session boundary", () => {
     expect(docker.chromiumArgs).toContain("--no-sandbox");
     expect(docker.chromiumArgs).toContain("--use-fake-ui-for-media-stream");
     expect(docker.chromiumArgs).toContain("--autoplay-policy=no-user-gesture-required");
+    expect(docker.chromiumArgs).not.toContain("--use-fake-device-for-media-stream");
     expect(docker.executablePath).toBe("/usr/bin/google-chrome-stable");
     expect(docker.qrLogSkip).toBe(false);
     expect(options.deleteSessionDataOnLogout).toBe(false);
