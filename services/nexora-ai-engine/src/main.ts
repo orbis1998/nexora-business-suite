@@ -153,6 +153,7 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
       message,
       previous: typeof body["previous"] === "string" ? body["previous"] : "",
       instructions: typeof body["instructions"] === "string" ? body["instructions"] : "",
+      snippet: readSnippet(body["snippet"]),
       catalog,
       async loadDetails(rpc, id) {
         stage = "offers";
@@ -205,6 +206,7 @@ async function voiceNote(req: IncomingMessage, res: ServerResponse) {
       message: transcript.slice(0, 900),
       previous: typeof body["previous"] === "string" ? body["previous"] : "",
       instructions: typeof body["instructions"] === "string" ? body["instructions"] : "",
+      snippet: readSnippet(body["snippet"]),
       catalog: await loadCatalog(transcript),
       async loadDetails(rpc, id) {
         if (!env.supabaseUrl || !env.anonKey) throw new Error("Registre indisponible");
@@ -284,6 +286,17 @@ async function loadCatalog(query: string, category = ""): Promise<ApprovedEstabl
   const keyword = await fetchApprovedBusinesses({ ...env, query, category });
   if (keyword.length > 0 || query.trim() === "") return keyword;
   return fetchApprovedBusinesses({ ...env, query: "", category });
+}
+
+function readSnippet(value: unknown): { role: string; body: string }[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((row) => {
+    if (!row || typeof row !== "object") return [];
+    const role = (row as Record<string, unknown>)["role"];
+    const body = (row as Record<string, unknown>)["body"];
+    if (typeof role !== "string" || typeof body !== "string" || !body.trim()) return [];
+    return [{ role: role === "client" ? "client" : "assistant", body: body.slice(0, 600) }];
+  }).slice(-10);
 }
 
 function redactError(caught: unknown) {

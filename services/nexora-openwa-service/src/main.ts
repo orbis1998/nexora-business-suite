@@ -20,7 +20,7 @@ startService({
         return true;
       }
       writeJson(res, 200, {
-        engine: "openwa-5.15.1",
+        engine: "openwa-5.15.2",
         connected: live.connected,
         label: live.label,
         error: live.error,

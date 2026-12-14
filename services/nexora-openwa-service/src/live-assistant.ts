@@ -8,7 +8,7 @@ type WhatsAppId = string | { _serialized?: string; fromMe?: boolean };
 type Incoming = {
   id: WhatsAppId; from?: WhatsAppId; chatId?: WhatsAppId; fromMe?: boolean; self?: string;
   isGroupMsg?: boolean; isMedia?: boolean; isNotification?: boolean; broadcast?: boolean | undefined;
-  type?: string; body?: string | undefined; content?: string | undefined;
+  type?: string; mimetype?: string | undefined; body?: string | undefined; content?: string | undefined;
 };
 type TextClient = {
   onMessage(cb: (message: Incoming) => void): { active: boolean };
@@ -21,7 +21,14 @@ type TextClient = {
 };
 type EngineStatus = { text: boolean; voice: boolean; catalog: boolean; revision?: string };
 export type AssistantReport = { error: string | null; engine?: string };
-export type LiveContext = { enabled: boolean; instructions: string; previous_reply: string | null; daily_limit: number | null; tokens_used: number };
+export type LiveContext = {
+  enabled: boolean;
+  instructions: string;
+  previous_reply: string | null;
+  conversation_snippet?: { role: string; body: string }[] | null;
+  daily_limit: number | null;
+  tokens_used: number;
+};
 export type LiveReply = { configured: boolean; text: string; model: string | null; usage: { input_tokens: number; output_tokens: number } | null };
 export type VoiceNoteReply = LiveReply & { transcript?: string; audio?: string | null };
 export type LiveBackend = {
@@ -93,9 +100,19 @@ export async function attachLiveAssistant(
     context: (conversation, chat) => sql("central_assistant_context", {
       p_conversation_id: conversation ?? null, p_chat: chat ?? null,
     }),
-    reply: (message, ctx) => ai("/whatsapp/reply", { message, instructions: ctx.instructions, previous: ctx.previous_reply }, 205_000),
+    reply: (message, ctx) => ai("/whatsapp/reply", {
+      message,
+      instructions: ctx.instructions,
+      previous: ctx.previous_reply ?? "",
+      snippet: Array.isArray(ctx.conversation_snippet) ? ctx.conversation_snippet : [],
+    }, 205_000),
     callSecret: () => ai("/whatsapp/call-secret", {}, 15_000),
-    voiceNote: (audio, ctx) => ai("/whatsapp/voice-note", { audio, instructions: ctx.instructions, previous: ctx.previous_reply }, 205_000),
+    voiceNote: (audio, ctx) => ai("/whatsapp/voice-note", {
+      audio,
+      instructions: ctx.instructions,
+      previous: ctx.previous_reply ?? "",
+      snippet: Array.isArray(ctx.conversation_snippet) ? ctx.conversation_snippet : [],
+    }, 205_000),
     finish: (conversation, id, reply) => sql("central_finish_text", {
       p_conversation_id: conversation, p_message_id: id, p_body: reply.text, p_model: reply.model,
       p_input: reply.usage?.input_tokens ?? 0, p_output: reply.usage?.output_tokens ?? 0,
@@ -109,9 +126,19 @@ export async function attachLiveAssistant(
     if (incoming.type === "ptt" || incoming.type === "audio") countEvent("voiceNote");
     const id = serialized(incoming.id);
     const keyFromMe = typeof incoming.id === "object" && incoming.id?.fromMe;
+    const mime = typeof incoming.mimetype === "string" ? incoming.mimetype.toLowerCase() : "";
+    // Temporary diagnostics: type/flags only — never body, ids, or media bytes.
+    console.info(
+      `openwa:msg-seen source=${source} type=${safeMsgType(incoming.type)} media=${incoming.isMedia === true} `
+      + `notify=${incoming.isNotification === true} fromMe=${incoming.fromMe === true} self=${incoming.self === "in" || incoming.self === "out" ? incoming.self : "unset"} `
+      + `mime=${mime.includes("audio") || mime.includes("ogg") || mime.includes("opus") ? "audio" : mime ? "other" : "none"}`,
+    );
     if (incoming.fromMe || keyFromMe || incoming.self === "out" || id?.startsWith("true_")) return;
     // The optional second bridge also receives our own sends: require explicit inbound evidence.
-    if (source === "any" && incoming.fromMe !== false && incoming.self !== "in" && !id?.startsWith("false_")) return;
+    if (source === "any" && incoming.fromMe !== false && incoming.self !== "in" && !id?.startsWith("false_")) {
+      console.info(`openwa:msg-skipped direction-uncertain source=${source} type=${safeMsgType(incoming.type)}`);
+      return;
+    }
     // OpenWA documents `from` as the reply address. Never rewrite a private LID.
     const chatId = serialized(incoming.chatId);
     const chat = serialized(incoming.from) || chatId;
@@ -123,12 +150,14 @@ export async function attachLiveAssistant(
       if (source === "message") console.info("openwa:text-skipped non-text-or-missing-id");
       return;
     }
-    const voiceNote = incoming.type === "ptt" || incoming.type === "audio";
+    // OpenWA docs: voice notes arrive as type audio (ogg) or ptt.
+    const voiceNote = incoming.type === "ptt" || incoming.type === "audio"
+      || (incoming.isMedia === true && (mime.includes("ogg") || mime.includes("opus") || mime.startsWith("audio/")));
     const body = incoming.body || incoming.content;
     const text = typeof body === "string" ? body.trim().slice(0, 4000) : "";
     if (!id || (!voiceNote && (!text || incoming.isMedia ||
       (incoming.type !== undefined && incoming.type !== "chat" && incoming.type !== "text")))) {
-      if (source === "message") console.info("openwa:text-skipped non-text-or-missing-id");
+      if (source === "message") console.info(`openwa:text-skipped non-text-or-missing-id type=${safeMsgType(incoming.type)}`);
       return;
     }
     if (processing.has(id)) return;
@@ -245,4 +274,8 @@ export function assistantPauseReason(ctx: LiveContext | null) {
 export function safeStage(error: unknown) {
   const message = error instanceof Error ? error.message : "";
   return /^\/(?:rest\/v1\/rpc\/central_[a-z_]+|whatsapp\/[a-z-]+) (?:HTTP [0-9]{3}|timeout|invalid-response|network:[A-Z_a-z]+)$/.test(message) ? message : "unknown";
+}
+
+function safeMsgType(value: unknown) {
+  return typeof value === "string" && /^[a-z0-9_]{1,32}$/i.test(value) ? value : "unset";
 }

@@ -19,8 +19,8 @@ type IncomingCall = Snapshot & {
 export type VoiceClient = {
   getCallCapabilities?: () => Promise<{ control: boolean; audio: boolean; video?: boolean }>;
   getLicenseFeatures?: () => Promise<{ status: string; features?: Record<string, boolean> }>;
-  onIncomingCall(cb: (call: IncomingCall) => void): unknown;
-  onCallState(cb: (call: Snapshot) => void): unknown;
+  onIncomingCall(cb: (call: IncomingCall) => void): unknown | Promise<unknown>;
+  onCallState(cb: (call: Snapshot) => void): unknown | Promise<unknown>;
 };
 type Socket = {
   readyState: number; bufferedAmount: number;
@@ -40,7 +40,7 @@ function peerId(peer: IncomingCall["peer"]): string | undefined {
   return typeof peer === "string" ? peer : peer?._serialized;
 }
 
-// OpenWA 5.15.1 embedded streams are mono PCM16LE at 16 kHz; OpenAI uses 24 kHz.
+// OpenWA 5.15.x embedded streams are mono PCM16LE at 16 kHz; OpenAI uses 24 kHz.
 export function pcmResampler(from: number, to: number) {
   let phase = 0;
   let prev = 0;
@@ -65,8 +65,12 @@ export function pcmResampler(from: number, to: number) {
 
 export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBackend, connect = connectRealtime) {
   let active: { call: IncomingCall; stop: () => void } | undefined;
-  client.onCallState((state) => {
+  // Docs await listener registration so the licensed call bridge is attached before READY traffic.
+  await Promise.resolve(client.onCallState((state) => {
     countEvent("callState");
+    const label = typeof state.state === "string" && /^[a-z_]{1,32}$/i.test(state.state) ? state.state : "unset";
+    // Temporary diagnostics: state only — never peer ids.
+    console.info(`openwa:voice-state-seen state=${label} terminal=${state.terminal === true} tracked=${Boolean(active)}`);
     if (!active) {
       if (state.state === "ringing" || state.state === "active" || state.state === "connecting") console.info(`openwa:voice-state-untracked ${state.state}`);
       return;
@@ -77,9 +81,11 @@ export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBac
       console.info(`openwa:voice-ended ${safeCode(state.endReason?.code)}`);
       active.stop();
     }
-  });
-  client.onIncomingCall((call) => {
+  }));
+  await Promise.resolve(client.onIncomingCall((call) => {
     countEvent("incomingCall");
+    // Temporary diagnostics: confirm the SDK emits the event even when we skip it.
+    console.info(`openwa:voice-call-seen direction=${call.direction} video=${call.video === true} terminal=${call.terminal === true}`);
     if (call.direction !== "incoming" || call.terminal) return;
     console.info(`openwa:voice-incoming video=${call.video === true}`);
     const peer = peerId(call.peer);
@@ -93,7 +99,7 @@ export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBac
     void runVoice(call, peer, backend, lifecycle.signal, connect)
       .catch((error: unknown) => console.warn(`openwa:voice-workflow-failed ${safeStage(error)}`))
       .finally(() => { active = undefined; });
-  });
+  }));
   console.log("openwa:voice-listener-ready");
   void client.getCallCapabilities?.().then((caps) => {
     console.info(`openwa:call-capabilities control=${caps.control === true} audio=${caps.audio === true}`);
@@ -102,8 +108,9 @@ export async function attachVoiceAssistant(client: VoiceClient, backend: LiveBac
     const known = ["valid", "missing", "invalid", "expired", "metadata_only"].includes(license.status);
     console.info(`openwa:license-status ${known ? license.status : "unknown"}`);
     const features = license.features ?? {};
+    const featureKeys = Object.keys(features).filter((key) => /^[a-z0-9_]{1,32}$/i.test(key)).slice(0, 24).sort().join(",") || "none";
     const calls = features["audio"] === true || features["calls"] === true || features["calling"] === true;
-    console.info(`openwa:license-calls ${calls}`);
+    console.info(`openwa:license-calls ${calls} features=${featureKeys}`);
   }).catch(() => console.warn("openwa:license-status-unavailable"));
 }
 

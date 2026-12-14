@@ -42,7 +42,7 @@ describe("OpenWA session boundary", () => {
     expect(() => assertSameBusiness("a", "b")).toThrow(/Accès refusé/);
   });
 
-  it("builds a private create() payload for 5.15.1", () => {
+  it("builds a private create() payload for 5.15.2", () => {
     const options = buildOpenWaCreateOptions({
       sessionId: "nx1234567890abcdef",
       sessionDataPath: "/data",

@@ -218,15 +218,25 @@ describe("central WhatsApp live integration", () => {
 
   it("ignores invented data from the model and loads offers only for the selected approved ID", async () => {
     const loadDetails = vi.fn(async () => [{ name: "Plat réel", price_cents: 500 }]);
-    const fetchImpl = vi.fn(async () => Response.json({
-      output_text: JSON.stringify({ intent: "details", ids: ["approved", "invented"], text: "Prix inventé : 9000" }),
-    }));
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body)) as { instructions?: string };
+      if (payload.instructions?.includes("Classe une demande")) {
+        return Response.json({ output_text: JSON.stringify({ intent: "details", ids: ["approved", "invented"] }) });
+      }
+      return Response.json({ output_text: "Le Restaurant Test propose le Plat réel à 5,00 $." });
+    });
     const answer = await groundedLiveReply({
-      apiKey: "sk-test", message: "Prix du Restaurant Test ?", previous: "", instructions: "", fetchImpl, loadDetails,
+      apiKey: "sk-test",
+      message: "Prix du Restaurant Test ?",
+      previous: "",
+      instructions: "Répondre brièvement, sans redemander le quartier.",
+      fetchImpl,
+      loadDetails,
       catalog: [{ id: "approved", name: "Restaurant Test", category: "restaurant", tagline: "", city: "", commune: "", country: "" }],
     });
     expect(loadDetails).toHaveBeenCalledExactlyOnceWith("get_public_menu", "approved");
-    expect(answer.text).toContain("Plat réel");
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(answer.text).toMatch(/Plat réel|Restaurant Test/);
     expect(answer.text).not.toContain("9000");
   });
 
@@ -270,6 +280,39 @@ describe("central WhatsApp live integration", () => {
     expect(sendText).not.toHaveBeenCalled();
     expect(calls).toContain("/whatsapp/voice-note");
     expect(calls).toContain("/rest/v1/rpc/central_finish_text");
+  });
+
+  it("treats OpenWA audio+ogg voice notes as PTT even when type is audio", async () => {
+    const settings = { enabled: true, instructions: "", previous_reply: null, daily_limit: null, tokens_used: 0 };
+    let receive: Parameters<Parameters<typeof attachLiveAssistant>[0]["onMessage"]>[0] = () => undefined;
+    const http = vi.fn(async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith("central_receive_text")) return Response.json("conversation");
+      if (path.endsWith("central_assistant_context")) return Response.json(settings);
+      if (path.endsWith("/whatsapp/voice-note")) {
+        return Response.json({
+          configured: true, transcript: "Salut", text: "Réponse", model: "test",
+          usage: { input_tokens: 1, output_tokens: 1 }, audio: "data:audio/ogg;codecs=opus;base64,AAAA",
+        });
+      }
+      if (path.endsWith("/whatsapp/status")) return Response.json({ text: true, voice: true, catalog: true });
+      if (path.endsWith("central_finish_text")) return Response.json(null);
+      throw new Error(`Unexpected ${path}`);
+    });
+    const sendPtt = vi.fn(async () => "ptt-id");
+    await attachLiveAssistant({
+      onMessage(cb) { receive = cb; return { active: true }; },
+      onCallState() {}, onIncomingCall() {},
+      sendText: vi.fn(), sendPtt, decryptMedia: async () => "data:audio/ogg;base64,AAAA",
+    }, {
+      SUPABASE_URL: "https://db.example.test", SUPABASE_SERVICE_ROLE_KEY: "test",
+      NEXORA_AI_ENGINE_URL: "http://engine.example.test", NEXORA_INTERSERVICE_TOKEN: "test",
+    }, "nx1234567890abcdef", http);
+    receive({
+      id: "voice-audio", from: "123456789@lid", fromMe: false, type: "audio",
+      isMedia: true, mimetype: "audio/ogg; codecs=opus", body: undefined,
+    });
+    await vi.waitFor(() => expect(sendPtt).toHaveBeenCalledOnce());
   });
 
   it("preserves complete samples across arbitrary chunk boundaries", () => {

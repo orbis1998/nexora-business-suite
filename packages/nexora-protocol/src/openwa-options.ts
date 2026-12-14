@@ -1,8 +1,10 @@
 import { assertOneSession } from "./session.ts";
 
 /**
- * Fields read from CreateOptions in @open-wa/wa-automate 5.15.1 (runtime-client.ts).
+ * Fields read from CreateOptions in @open-wa/wa-automate 5.15.2 (runtime-client.ts).
  * The license value is supplied by the process environment and is not written here.
+ * Calling needs licenseKey only; streams are attached at accept() time (docs/guides/calls).
+ * 5.15.2 restores portable session checkpoints after WhatsApp identity API changes.
  */
 export type OpenWaCreateOptions = {
   sessionId: string;
