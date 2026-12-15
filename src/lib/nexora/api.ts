@@ -260,13 +260,18 @@ export async function uploadBusinessMedia(businessId: string, file: File, altTex
   }
   if (file.size > 20 * 1024 * 1024) throw new Error("Chaque fichier doit faire 20 Mo maximum.");
   if (file.size <= 0) throw new Error("Le fichier est vide. Choisissez une autre image ou vidéo.");
+  const supabase = client();
+  const { data: refreshed, error: sessionError } = await supabase.auth.getSession();
+  if (sessionError || !refreshed.session) {
+    throw new Error("Session expirée. Reconnectez-vous, puis réessayez l’envoi.");
+  }
   const extension = file.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "")
     || (contentType.startsWith("video/") ? "mp4" : "jpg");
   const path = `${businessId}/${crypto.randomUUID()}.${extension === "jpeg" ? "jpg" : extension}`;
-  const storage = client().storage.from("business-media");
+  const storage = supabase.storage.from("business-media");
   const uploaded = await storage.upload(path, file, { contentType, cacheControl: "3600", upsert: false });
   if (uploaded.error) throw new Error(businessMediaUploadError(uploaded.error.message));
-  const inserted = await client().from("business_media").insert({
+  const inserted = await supabase.from("business_media").insert({
     business_id: businessId,
     object_path: path,
     media_type: contentType.startsWith("video/") ? "video" : "image",
@@ -280,8 +285,14 @@ export async function uploadBusinessMedia(businessId: string, file: File, altTex
 
 function businessMediaUploadError(message: string) {
   const value = message.toLowerCase();
-  if (/row-level security|permission denied|not authorized|unauthorized|jwt|authentication required/.test(value)) {
-    return "Connectez-vous avec le compte de l’établissement pour ajouter ses photos et vidéos.";
+  if (/failed to fetch|networkerror|load failed|network request failed/.test(value)) {
+    return "Connexion au stockage impossible. Vérifiez votre réseau, puis réessayez.";
+  }
+  if (/jwt expired|invalid jwt|session|refresh.?token/.test(value)) {
+    return "Session expirée. Reconnectez-vous, puis réessayez l’envoi.";
+  }
+  if (/row-level security|permission denied|not authorized|unauthorized|authentication required/.test(value)) {
+    return "Envoi refusé pour cet établissement. Vérifiez que vous êtes connecté avec le compte propriétaire de la fiche.";
   }
   if (/payload too large|entity too large|file size|maximum.*size|413/.test(value)) {
     return "Le fichier dépasse la limite de 20 Mo. Réduisez sa taille puis réessayez.";
@@ -289,8 +300,8 @@ function businessMediaUploadError(message: string) {
   if (/mime|content.?type|unsupported.*type|invalid.*type/.test(value)) {
     return "Format non accepté. Utilisez une image JPG, PNG, WebP ou AVIF, ou une vidéo MP4 ou WebM (pas HEIC ni MOV).";
   }
-  if (/bucket.*not found|storage.*not configured/.test(value)) {
-    return "Le stockage des médias n’est pas configuré. Réessayez plus tard ou contactez l’administrateur.";
+  if (/bucket.*not found|no such bucket|storage.*not configured/.test(value)) {
+    return "Le stockage des médias n’est pas disponible. Réessayez dans un instant.";
   }
   return message;
 }

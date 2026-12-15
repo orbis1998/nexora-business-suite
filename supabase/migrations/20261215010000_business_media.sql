@@ -78,13 +78,13 @@ using (
   and (
     exists (
       select 1 from public.businesses member_business
-      where member_business.id::text = (storage.foldername(name))[1]
+      where member_business.id::text = (string_to_array(objects.name, '/'))[1]
         and public.is_business_member(member_business.id)
     )
     or exists (
-      select 1 from public.businesses b
-      where b.id::text = (storage.foldername(name))[1]
-        and b.active and b.status = 'approved'
+      select 1 from public.businesses published
+      where published.id::text = (string_to_array(objects.name, '/'))[1]
+        and published.active and published.status = 'approved'
     )
   )
 );
@@ -94,9 +94,9 @@ for insert to authenticated
 with check (
   bucket_id = 'business-media'
   and exists (
-    select 1 from public.businesses b
-    where b.id::text = (storage.foldername(name))[1]
-      and public.is_business_member(b.id)
+    select 1 from public.businesses owner_business
+    where owner_business.id::text = (string_to_array(objects.name, '/'))[1]
+      and public.is_business_member(owner_business.id)
   )
 );
 
@@ -105,17 +105,17 @@ for update to authenticated
 using (
   bucket_id = 'business-media'
   and exists (
-    select 1 from public.businesses b
-    where b.id::text = (storage.foldername(name))[1]
-      and public.is_business_member(b.id)
+    select 1 from public.businesses owner_business
+    where owner_business.id::text = (string_to_array(objects.name, '/'))[1]
+      and public.is_business_member(owner_business.id)
   )
 )
 with check (
   bucket_id = 'business-media'
   and exists (
-    select 1 from public.businesses b
-    where b.id::text = (storage.foldername(name))[1]
-      and public.is_business_member(b.id)
+    select 1 from public.businesses owner_business
+    where owner_business.id::text = (string_to_array(objects.name, '/'))[1]
+      and public.is_business_member(owner_business.id)
   )
 );
 
@@ -124,9 +124,9 @@ for delete to authenticated
 using (
   bucket_id = 'business-media'
   and exists (
-    select 1 from public.businesses b
-    where b.id::text = (storage.foldername(name))[1]
-      and public.is_business_member(b.id)
+    select 1 from public.businesses owner_business
+    where owner_business.id::text = (string_to_array(objects.name, '/'))[1]
+      and public.is_business_member(owner_business.id)
   )
 );
 
