@@ -29,6 +29,22 @@ function isBriefGreeting(message: string) {
   return /^(bonjour|salut|bjr|hello|bonsoir|coucou|hey|bonne journee|bonne soiree)(\s+(monsieur|madame|nexora|la|le))*$/.test(compact);
 }
 
+function isActionRequest(message: string) {
+  const value = normalize(message).replace(/\s+/g, " ").trim();
+  if (/\b(?:annul|modifi|changer|deplac)\w*\b/.test(value)) return false;
+  return /\b(?:je (?:veux|voudrais|souhaite|desire) (?:faire (?:une )?reservation|reserver|commander|passer commande|prendre rendez[- ]?vous)|j'aimerais (?:reserver|commander|prendre rendez[- ]?vous)|je reserve\b|nous (?:voulons|voudrions|souhaitons) (?:reserver|commander)|(?:reserver|reservation) (?:une table|un hotel|un logement|pour|le|a|au|du)|faire (?:une )?reservation|passer commande|commander (?:un|une|des|le|la)|prendre rendez[- ]?vous|book (?:a table|for)|place an order)\b/.test(value);
+}
+
+function isActionFollowUp(snippet: Turn[], message: string) {
+  const current = normalize(message).replace(/\s+/g, " ").trim();
+  if (/^(?:non|pas vraiment|annul|laisse tomber|autre question)\b/.test(current)) return false;
+  const previousAssistant = [...snippet].reverse().find((turn) => turn.role !== "client");
+  if (!previousAssistant || !previousAssistant.body.includes("?")) return false;
+  const question = normalize(previousAssistant.body);
+  return /\b(?:reserv|command|table|rendez vous)\b/.test(question)
+    && /\b(?:precis|indiqu|nom|date|heure|personne|combien|souhait|confirme)\w*\b/.test(question);
+}
+
 function listEstablishments(found: ApprovedEstablishment[]) {
   return found.map((row) =>
     `${row.name}${row.commune || row.city ? ` — ${row.commune || row.city}` : ""}${row.category ? ` (${row.category})` : ""}`,
@@ -101,6 +117,7 @@ export async function groundedLiveReply(input: {
       "Classe une demande client NEXORA. Retourne uniquement du JSON avec intent et ids (0 à 4 identifiants).",
       "intent : greeting, clarify, none, discover, details, availability ou action.",
       "Utilise seulement les établissements approuvés listés. Ne devine pas une correspondance quartier/type.",
+      "Classe en action toute intention de déposer une réservation, une commande ou un rendez-vous, même si des informations manquent. Une simple question sur le fonctionnement, le prix ou la disponibilité n'est pas une action.",
       "details si le client demande prix/menu/prestation pour un établissement identifié ; discover si recherche large ; clarify seulement s'il manque une info indispensable.",
       "greeting seulement pour une salutation sans demande ; si previous ou snippet montrent un échange en cours, préfère discover, details ou clarify.",
       JSON.stringify(catalog.map(({ id, name, category, city, commune }) => ({ id, name, category, city, commune }))),
@@ -113,6 +130,7 @@ export async function groundedLiveReply(input: {
     choice = JSON.parse(classify.text.replace(/^```(?:json)?\s*|\s*```$/gi, "")) ?? {};
   } catch { /* clarification below */ }
   let intent = typeof choice.intent === "string" ? choice.intent : "clarify";
+  if (isActionRequest(input.message) || isActionFollowUp(snippet, input.message)) intent = "action";
   const ids = new Set(Array.isArray(choice.ids) ? choice.ids.slice(0, 4) : []);
   const found = catalog.filter((row) => ids.has(row.id));
   let action: ChannelActionPlan | null = null;
@@ -188,6 +206,17 @@ export async function groundedLiveReply(input: {
       error: null,
       usage: mergeUsage(classify.usage, actionUsage),
       action,
+    };
+  }
+
+  // Do not let free-form generation turn an incomplete or failed plan into a false booking confirmation.
+  if (intent === "action") {
+    return {
+      configured: true,
+      text: facts.slice(0, 900),
+      model: classify.model,
+      error: null,
+      usage: mergeUsage(classify.usage, actionUsage),
     };
   }
 

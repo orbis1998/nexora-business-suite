@@ -39,6 +39,7 @@ type WorkspacePath =
   | "/admin/parametres"
   | "/dashboard"
   | "/dashboard/statistiques"
+  | "/dashboard/reservations"
   | "/dashboard/conversations"
   | "/dashboard/abonnement"
   | "/dashboard/onboarding"
@@ -77,6 +78,7 @@ const adminGroups: { title: string; items: NavLink[] }[] = [
 const businessGroups: { title: string; items: NavLink[] }[] = [
   { title: "Activité", items: [
     { to: "/dashboard", icon: Store, label: "Vue d’ensemble", exact: true },
+    { to: "/dashboard/reservations", icon: CalendarCheck, label: "Réservations" },
     { to: "/dashboard/statistiques", icon: LayoutDashboard, label: "Statistiques" },
     { to: "/dashboard/conversations", icon: MessageSquare, label: "Conversations" },
   ] },

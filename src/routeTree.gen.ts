@@ -31,6 +31,7 @@ import { Route as DashboardAbonnementRouteImport } from './routes/dashboard.abon
 import { Route as DashboardConversationsRouteImport } from './routes/dashboard.conversations'
 import { Route as DashboardMediasRouteImport } from './routes/dashboard.medias'
 import { Route as DashboardOnboardingRouteImport } from './routes/dashboard.onboarding'
+import { Route as DashboardReservationsRouteImport } from './routes/dashboard.reservations'
 import { Route as DashboardStatistiquesRouteImport } from './routes/dashboard.statistiques'
 import { Route as DashboardWhatsappRouteImport } from './routes/dashboard.whatsapp'
 import { Route as EtablissementIdRouteImport } from './routes/etablissement.$id'
@@ -145,6 +146,11 @@ const DashboardOnboardingRoute = DashboardOnboardingRouteImport.update({
   path: '/onboarding',
   getParentRoute: () => DashboardRoute,
 } as any)
+const DashboardReservationsRoute = DashboardReservationsRouteImport.update({
+  id: '/reservations',
+  path: '/reservations',
+  getParentRoute: () => DashboardRoute,
+} as any)
 const DashboardStatistiquesRoute = DashboardStatistiquesRouteImport.update({
   id: '/statistiques',
   path: '/statistiques',
@@ -182,6 +188,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/conversations': typeof DashboardConversationsRoute
   '/dashboard/medias': typeof DashboardMediasRoute
   '/dashboard/onboarding': typeof DashboardOnboardingRoute
+  '/dashboard/reservations': typeof DashboardReservationsRoute
   '/dashboard/statistiques': typeof DashboardStatistiquesRoute
   '/dashboard/whatsapp': typeof DashboardWhatsappRoute
   '/etablissement/$id': typeof EtablissementIdRoute
@@ -207,6 +214,7 @@ export interface FileRoutesByTo {
   '/dashboard/conversations': typeof DashboardConversationsRoute
   '/dashboard/medias': typeof DashboardMediasRoute
   '/dashboard/onboarding': typeof DashboardOnboardingRoute
+  '/dashboard/reservations': typeof DashboardReservationsRoute
   '/dashboard/statistiques': typeof DashboardStatistiquesRoute
   '/dashboard/whatsapp': typeof DashboardWhatsappRoute
   '/etablissement/$id': typeof EtablissementIdRoute
@@ -235,6 +243,7 @@ export interface FileRoutesById {
   '/dashboard/conversations': typeof DashboardConversationsRoute
   '/dashboard/medias': typeof DashboardMediasRoute
   '/dashboard/onboarding': typeof DashboardOnboardingRoute
+  '/dashboard/reservations': typeof DashboardReservationsRoute
   '/dashboard/statistiques': typeof DashboardStatistiquesRoute
   '/dashboard/whatsapp': typeof DashboardWhatsappRoute
   '/etablissement/$id': typeof EtablissementIdRoute
@@ -264,6 +273,7 @@ export interface FileRouteTypes {
     | '/dashboard/conversations'
     | '/dashboard/medias'
     | '/dashboard/onboarding'
+    | '/dashboard/reservations'
     | '/dashboard/statistiques'
     | '/dashboard/whatsapp'
     | '/etablissement/$id'
@@ -289,6 +299,7 @@ export interface FileRouteTypes {
     | '/dashboard/conversations'
     | '/dashboard/medias'
     | '/dashboard/onboarding'
+    | '/dashboard/reservations'
     | '/dashboard/statistiques'
     | '/dashboard/whatsapp'
     | '/etablissement/$id'
@@ -316,6 +327,7 @@ export interface FileRouteTypes {
     | '/dashboard/conversations'
     | '/dashboard/medias'
     | '/dashboard/onboarding'
+    | '/dashboard/reservations'
     | '/dashboard/statistiques'
     | '/dashboard/whatsapp'
     | '/etablissement/$id'
@@ -489,6 +501,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardOnboardingRouteImport
       parentRoute: typeof DashboardRoute
     }
+    '/dashboard/reservations': {
+      id: '/dashboard/reservations'
+      path: '/reservations'
+      fullPath: '/dashboard/reservations'
+      preLoaderRoute: typeof DashboardReservationsRouteImport
+      parentRoute: typeof DashboardRoute
+    }
     '/dashboard/statistiques': {
       id: '/dashboard/statistiques'
       path: '/statistiques'
@@ -548,6 +567,7 @@ interface DashboardRouteChildren {
   DashboardConversationsRoute: typeof DashboardConversationsRoute
   DashboardMediasRoute: typeof DashboardMediasRoute
   DashboardOnboardingRoute: typeof DashboardOnboardingRoute
+  DashboardReservationsRoute: typeof DashboardReservationsRoute
   DashboardStatistiquesRoute: typeof DashboardStatistiquesRoute
   DashboardWhatsappRoute: typeof DashboardWhatsappRoute
   DashboardIndexRoute: typeof DashboardIndexRoute
@@ -558,6 +578,7 @@ const DashboardRouteChildren: DashboardRouteChildren = {
   DashboardConversationsRoute: DashboardConversationsRoute,
   DashboardMediasRoute: DashboardMediasRoute,
   DashboardOnboardingRoute: DashboardOnboardingRoute,
+  DashboardReservationsRoute: DashboardReservationsRoute,
   DashboardStatistiquesRoute: DashboardStatistiquesRoute,
   DashboardWhatsappRoute: DashboardWhatsappRoute,
   DashboardIndexRoute: DashboardIndexRoute,

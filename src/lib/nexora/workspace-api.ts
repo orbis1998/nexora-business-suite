@@ -144,6 +144,16 @@ export async function fetchMemberActivity(businessId: string) {
   return fetchRpc<MemberActivity>("member_activity", { p_business_id: businessId });
 }
 
+export async function fetchMemberReservations(businessId: string, status: string, offset = 0) {
+  const rows = await fetchRpc<ReservationRow[] | null>("member_list_reservations", {
+    p_business_id: businessId,
+    p_status: status,
+    p_limit: 40,
+    p_offset: offset,
+  });
+  return rows ?? [];
+}
+
 export async function fetchMemberThreads(businessId: string) {
   const rows = await fetchRpc<MemberThread[] | null>("member_conversations", { p_business_id: businessId });
   return rows ?? [];
