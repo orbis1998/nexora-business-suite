@@ -116,22 +116,33 @@ export function extractTime(value: string): string | null {
 export function extractGuests(value: string): number | null {
   const normalized = normalize(value);
   const words = Object.keys(frenchNumbers).join("|");
-  const pattern = new RegExp(
-    `\\b(?:(?:pour|table\\s+(?:de|pour)|nous\\s+(?:sommes|serons)|on\\s+sera)\\s+)?(\\d{1,2}|${words})\\s*(personnes?|convives?|couverts?|gens|adultes?)?\\b`,
-    "g",
-  );
+  // "pour" / "table pour" must be part of the matched phrase, not only looked up in a prefix
+  // (otherwise "une table pour 4" is skipped because "pour" is consumed by the match).
+  const patterns = [
+    new RegExp(`\\b(?:pour|table\\s+(?:de|pour)|nous\\s+(?:sommes|serons)|on\\s+sera)\\s+(\\d{1,2}|${words})(?:\\s*(?:personnes?|convives?|couverts?|gens|adultes?))?\\b`, "g"),
+    new RegExp(`\\b(\\d{1,2}|${words})\\s+(?:personnes?|convives?|couverts?|gens|adultes?)\\b`, "g"),
+  ];
   let result: number | null = null;
-  for (const match of normalized.matchAll(pattern)) {
-    const token = match[1] ?? "";
-    const hasQualifier = Boolean(match[2]);
-    const start = match.index ?? 0;
-    const prefix = normalized.slice(Math.max(0, start - 24), start);
-    const hasContext = /\b(?:pour|table\s+(?:de|pour)|nous\s+(?:sommes|serons)|on\s+sera)\s+$/.test(prefix);
-    if (!hasQualifier && !hasContext) continue;
-    const count = /^\d+$/.test(token) ? Number(token) : frenchNumbers[token];
-    if (count && count <= 40) result = count;
+  for (const pattern of patterns) {
+    for (const match of normalized.matchAll(pattern)) {
+      const token = match[1] ?? "";
+      const count = /^\d+$/.test(token) ? Number(token) : frenchNumbers[token];
+      if (count && count >= 1 && count <= 40) result = count;
+    }
   }
   return result;
+}
+
+function looksLikePersonName(candidate: string, businessName: string) {
+  const trimmed = candidate.trim().replace(/[.!?]+$/g, "");
+  const normalized = normalize(trimmed);
+  if (!trimmed || trimmed.length < 2 || trimmed.length > 50 || /[\d@/]/.test(trimmed)) return false;
+  if (trimmed.split(/\s+/).length > 4) return false;
+  if (normalize(businessName).includes(normalized) || normalized.includes(normalize(businessName))) return false;
+  if (/\b(?:reservation|reserver|restaurant|heure|personnes|bonjour|merci|aujourd|demain|command|emporter|livraison|sur place|table|oui|non|ok|daccord|voila)\b/.test(normalized)) {
+    return false;
+  }
+  return /^[\p{L}][\p{L}'’ -]{1,40}$/u.test(trimmed);
 }
 
 export function extractCustomerName(value: string, businessName: string): string | null {
@@ -144,13 +155,20 @@ export function extractCustomerName(value: string, businessName: string): string
   for (const pattern of patterns) {
     const match = value.match(pattern);
     const candidate = match?.[1]?.split(/[,.!?\n]/)[0]?.trim().replace(/\s+(?:pour|a|le|la|le\s+\d).*$/i, "");
-    if (candidate && candidate.length >= 2) {
-      const normalized = normalize(candidate);
-      const knownBusiness = normalize(businessName);
-      if (normalized.includes(knownBusiness) || knownBusiness.includes(normalized) || /^(?:l |le |la |les )?etablissement\b/.test(normalized)) continue;
-      if (/\b(?:personnes?|demain|aujourd|table|reservation|command)\b/.test(normalized)) continue;
-      return candidate.slice(0, 80);
-    }
+    if (candidate && looksLikePersonName(candidate, businessName)) return candidate.slice(0, 80);
+  }
+  return null;
+}
+
+export function nameFromHistory(snippet: Turn[], message: string, businessName: string) {
+  const bodies = [
+    ...snippet.filter((turn) => turn.role === "client").map((turn) => turn.body),
+    message,
+  ];
+  for (const body of [...bodies].reverse()) {
+    const candidate = body.trim().replace(/[.!?]+$/, "");
+    // Only sole-line answers count as a remembered name (avoids grabbing phrases).
+    if (looksLikePersonName(candidate, businessName)) return candidate.slice(0, 80);
   }
   return null;
 }
@@ -321,7 +339,8 @@ function kinshasaToday() {
 function resolveCustomer(clientText: string, snippet: Turn[], message: string, businessName: string, planName?: string) {
   return extractCustomerName(clientText, businessName)
     || shortNameAnswer(snippet, message, businessName)
-    || (planName && planName.trim().length >= 2 ? planName.trim().slice(0, 80) : null);
+    || nameFromHistory(snippet, message, businessName)
+    || (planName && looksLikePersonName(planName, businessName) ? planName.trim().slice(0, 80) : null);
 }
 
 function customerOrDefault(

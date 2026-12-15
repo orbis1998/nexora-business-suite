@@ -16,6 +16,10 @@ describe("business action extractors", () => {
     expect(extractDate(text, "2026-12-15")).toBe("2026-12-16");
     expect(extractTime(text)).toBe("19:30");
     expect(extractGuests(text)).toBe(4);
+    expect(extractGuests("Une table pour 4")).toBe(4);
+    expect(extractGuests("table de 6")).toBe(6);
+    expect(extractDate("18 décembre", "2026-12-15")).toBe("2026-12-18");
+    expect(extractTime("17 heures")).toBe("17:00");
   });
 
   it("accepts bare answers after the assistant asked for guests or time", () => {

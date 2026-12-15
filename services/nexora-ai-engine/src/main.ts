@@ -288,8 +288,19 @@ async function synthesizeSpeech(apiKey: string, text: string) {
 
 async function loadCatalog(query: string, category = ""): Promise<ApprovedEstablishment[]> {
   const env = supabaseRead();
-  const keyword = await fetchApprovedBusinesses({ ...env, query, category });
-  if (keyword.length > 0 || query.trim() === "") return keyword;
+  // Live booking follow-ups are often "4", "19h", "Aroman" — never shrink the catalog to those tokens.
+  const compact = query.trim();
+  const followUpOnly = compact.length > 0 && compact.length <= 48
+    && !/\b(?:restaurant|hotel|appartement|salon|coiff|exotic|lounge|kinshasa|gombe|limete)\b/i.test(compact)
+    && (
+      /^\d{1,2}([h:./-]\d{0,4})?$/i.test(compact)
+      || /^(aujourd.?hui|demain|oui|non|ok|merci|[a-zàâäéèêëïîôùûüç][a-zàâäéèêëïîôùûüç'’ -]{0,40})$/i.test(compact)
+      || /^\d{1,2}\s+\p{L}+/u.test(compact)
+    );
+  const keyword = followUpOnly
+    ? []
+    : await fetchApprovedBusinesses({ ...env, query, category });
+  if (keyword.length > 0 || compact === "") return keyword;
   return fetchApprovedBusinesses({ ...env, query: "", category });
 }
 
