@@ -216,6 +216,49 @@ describe("central WhatsApp live integration", () => {
     expect(end).not.toHaveBeenCalled();
   });
 
+  it("keeps the establishment across booking follow-ups and records a complete reservation", async () => {
+    const loadDetails = vi.fn(async (rpc: string) => {
+      if (rpc === "get_public_restaurant_tables") return [{ id: "table-1", name: "T1", capacity: 4 }];
+      if (rpc === "get_public_menu") return [];
+      if (rpc === "get_public_business_guidance") {
+        return [{ tagline: "Cuisine locale", hours_text: "11h-22h", assistant_instructions: "Prioriser les tables de 4.", house_rules: "" }];
+      }
+      return [];
+    });
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body)) as { instructions?: string };
+      if (payload.instructions?.includes("Classe une demande")) {
+        return Response.json({ output_text: JSON.stringify({ intent: "action", ids: [] }) });
+      }
+      return Response.json({ output_text: "Quelle date ?" });
+    });
+    const answer = await groundedLiveReply({
+      apiKey: "sk-test",
+      message: "4",
+      previous: "Pour combien de personnes souhaitez-vous réserver chez Restaurant Test ?",
+      instructions: "Ton court",
+      allowActions: true,
+      fetchImpl,
+      loadDetails,
+      snippet: [
+        { role: "client", body: "Je veux réserver une table au Restaurant Test demain à 19h, je m'appelle Amina" },
+        { role: "assistant", body: "Pour combien de personnes souhaitez-vous réserver chez Restaurant Test ?" },
+      ],
+      catalog: [{ id: "approved", name: "Restaurant Test", category: "restaurant", tagline: "", city: "", commune: "", country: "" }],
+    });
+    expect(answer.action).toMatchObject({
+      name: "create_table_reservation_channel",
+      business_id: "approved",
+      params: {
+        p_table_id: "table-1",
+        p_customer_name: "Amina",
+        p_guests: 4,
+        p_reserved_at: "19:00",
+      },
+    });
+    expect(loadDetails).toHaveBeenCalledWith("get_public_business_guidance", "approved");
+  });
+
   it("ignores invented data from the model and loads offers only for the selected approved ID", async () => {
     const loadDetails = vi.fn(async () => [{ name: "Plat réel", price_cents: 500 }]);
     const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
@@ -234,7 +277,8 @@ describe("central WhatsApp live integration", () => {
       loadDetails,
       catalog: [{ id: "approved", name: "Restaurant Test", category: "restaurant", tagline: "", city: "", commune: "", country: "" }],
     });
-    expect(loadDetails).toHaveBeenCalledExactlyOnceWith("get_public_menu", "approved");
+    expect(loadDetails).toHaveBeenCalledWith("get_public_menu", "approved");
+    expect(loadDetails).toHaveBeenCalledWith("get_public_business_guidance", "approved");
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(answer.text).toMatch(/Plat réel|Restaurant Test/);
     expect(answer.text).not.toContain("9000");

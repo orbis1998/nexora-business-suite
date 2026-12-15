@@ -13,6 +13,7 @@ type PlanInput = {
   offers: Row[];
   tables?: Row[];
   staff?: Row[];
+  guidance?: string;
   fetchImpl?: typeof fetch;
 };
 
@@ -37,7 +38,7 @@ const frenchNumbers: Record<string, number> = {
   dixhuit: 18, dixneuf: 19, vingt: 20,
 };
 
-function normalize(value: string) {
+export function normalize(value: string) {
   return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 
@@ -47,11 +48,20 @@ function addDays(date: string, days: number) {
   return value.toISOString().slice(0, 10);
 }
 
-function extractDate(value: string, today: string): string | null {
+function lastAssistantQuestion(snippet: Turn[]) {
+  return [...snippet].reverse().find((turn) => turn.role !== "client" && turn.body.includes("?"));
+}
+
+function asksFor(snippet: Turn[], pattern: RegExp) {
+  const lastQuestion = lastAssistantQuestion(snippet);
+  return Boolean(lastQuestion && pattern.test(normalize(lastQuestion.body)));
+}
+
+export function extractDate(value: string, today: string): string | null {
   const normalized = normalize(value);
   const monthPattern = Object.keys(frenchMonths).join("|");
   const pattern = new RegExp(
-    `\\b(aujourd.?hui|demain|apres[- ]demain|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/.-]\\d{1,2}[/.-]\\d{4}|\\d{1,2}\\s+(?:${monthPattern})(?:\\s+\\d{4})?)\\b`,
+    `\\b(aujourd.?hui|demain|apres[- ]demain|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/.-]\\d{1,2}(?:[/.-]\\d{2,4})?|\\d{1,2}\\s+(?:${monthPattern})(?:\\s+\\d{4})?)\\b`,
     "g",
   );
   let result: string | null = null;
@@ -64,10 +74,15 @@ function extractDate(value: string, today: string): string | null {
       result = dateValue(token) ? token : result;
     } else if (/\d{1,2}[/.-]/.test(token)) {
       const parts = token.split(/[/.\-]/).map(Number);
-      if (parts.length === 3) {
+      if (parts.length === 2) {
+        const [day, month] = parts;
+        const year = Number(today.slice(0, 4));
+        const candidate = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+        if (dateValue(candidate)) result = candidate;
+      } else if (parts.length === 3) {
         const [day, month, year] = parts[0]! > 31
           ? [parts[2]!, parts[1]!, parts[0]!]
-          : [parts[0]!, parts[1]!, parts[2]!];
+          : [parts[0]!, parts[1]!, parts[2]! < 100 ? 2000 + parts[2]! : parts[2]!];
         const candidate = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
         if (dateValue(candidate)) result = candidate;
       }
@@ -83,9 +98,11 @@ function extractDate(value: string, today: string): string | null {
   return result;
 }
 
-function extractTime(value: string): string | null {
+export function extractTime(value: string): string | null {
   const normalized = normalize(value);
-  const pattern = /\b(?:a|vers|pour)?\s*(\d{1,2})\s*(?:h|heures?)(?:\s*(\d{1,2}))?\b/g;
+  if (/\bmidi\b/.test(normalized)) return "12:00";
+  if (/\bminuit\b/.test(normalized)) return "00:00";
+  const pattern = /\b(?:a|vers|pour|de)?\s*(\d{1,2})\s*(?:h|heures?|:|\.)\s*(\d{1,2})?\b/g;
   let result: string | null = null;
   for (const match of normalized.matchAll(pattern)) {
     const hour = Number(match[1]);
@@ -96,28 +113,33 @@ function extractTime(value: string): string | null {
   return result;
 }
 
-function extractGuests(value: string): number | null {
+export function extractGuests(value: string): number | null {
   const normalized = normalize(value);
   const words = Object.keys(frenchNumbers).join("|");
-  const pattern = new RegExp(`\\b(?:(?:pour)\\s+)?(\\d{1,2}|${words})\\s*(personnes?|convives?|couverts?)?\\b`, "g");
+  const pattern = new RegExp(
+    `\\b(?:(?:pour|table\\s+(?:de|pour)|nous\\s+(?:sommes|serons)|on\\s+sera)\\s+)?(\\d{1,2}|${words})\\s*(personnes?|convives?|couverts?|gens|adultes?)?\\b`,
+    "g",
+  );
   let result: number | null = null;
   for (const match of normalized.matchAll(pattern)) {
     const token = match[1] ?? "";
     const hasQualifier = Boolean(match[2]);
     const start = match.index ?? 0;
-    const hasPour = /\bpour\s+$/.test(normalized.slice(Math.max(0, start - 8), start));
-    if (!hasQualifier && !hasPour) continue;
+    const prefix = normalized.slice(Math.max(0, start - 24), start);
+    const hasContext = /\b(?:pour|table\s+(?:de|pour)|nous\s+(?:sommes|serons)|on\s+sera)\s+$/.test(prefix);
+    if (!hasQualifier && !hasContext) continue;
     const count = /^\d+$/.test(token) ? Number(token) : frenchNumbers[token];
     if (count && count <= 40) result = count;
   }
   return result;
 }
 
-function extractCustomerName(value: string, businessName: string): string | null {
+export function extractCustomerName(value: string, businessName: string): string | null {
   const patterns = [
     /\bje m'appelle\s+([\p{L}][\p{L}'’ -]{1,48})/iu,
     /\bmon nom(?: complet)?\s+(?:est|c'est)\s+([\p{L}][\p{L}'’ -]{1,48})/iu,
     /\bau nom de\s+([\p{L}][\p{L}'’ -]{1,48})/iu,
+    /\bpour\s+([\p{L}][\p{L}'’ -]{1,48})(?=\s*(?:,|\.|$))/iu,
   ];
   for (const pattern of patterns) {
     const match = value.match(pattern);
@@ -126,21 +148,128 @@ function extractCustomerName(value: string, businessName: string): string | null
       const normalized = normalize(candidate);
       const knownBusiness = normalize(businessName);
       if (normalized.includes(knownBusiness) || knownBusiness.includes(normalized) || /^(?:l |le |la |les )?etablissement\b/.test(normalized)) continue;
+      if (/\b(?:personnes?|demain|aujourd|table|reservation|command)\b/.test(normalized)) continue;
       return candidate.slice(0, 80);
     }
   }
   return null;
 }
 
-function shortNameAnswer(snippet: Turn[], message: string, businessName: string) {
-  const lastQuestion = [...snippet].reverse().find((turn) => turn.role !== "client" && turn.body.includes("?"));
-  if (!lastQuestion || !/\b(?:au nom de qui|votre nom|quel nom|a quel nom|nom complet)\b/.test(normalize(lastQuestion.body))) return null;
+function loneToken(message: string) {
+  return normalize(message).replace(/[.!?]+$/g, "").trim();
+}
+
+export function shortNameAnswer(snippet: Turn[], message: string, businessName: string) {
+  const asked = asksFor(snippet, /\b(?:au nom de qui|votre nom|quel nom|a quel nom|nom complet|sous quel nom|comment vous appelez|votre prenom)\b/);
   const candidate = message.trim().replace(/[.!?]+$/, "");
-  const normalized = normalize(candidate);
+  const normalized = loneToken(message);
   if (!candidate || candidate.length > 50 || /[\d@/]/.test(candidate)) return null;
   if (normalize(businessName).includes(normalized) || normalized.includes(normalize(businessName))) return null;
-  if (/\b(?:reservation|reserver|restaurant|heure|personnes|bonjour|merci|aujourd|demain)\b/.test(normalized)) return null;
+  if (/\b(?:reservation|reserver|restaurant|heure|personnes|bonjour|merci|aujourd|demain|command|emporter|livraison|sur place)\b/.test(normalized)) return null;
+  if (candidate.split(/\s+/).length > 5) return null;
+  // Accept a short personal name whenever the last turn asked for the name, or the reply is clearly just a name.
+  if (!asked && candidate.split(/\s+/).length > 3) return null;
+  if (!asked && !/^[\p{L}][\p{L}'’ -]{1,40}$/u.test(candidate)) return null;
   return candidate;
+}
+
+export function shortGuestsAnswer(snippet: Turn[], message: string): number | null {
+  const normalized = loneToken(message);
+  const asked = asksFor(snippet, /\b(?:combien|nombre|personnes?|convives?|couverts?)\b/);
+  if (/^(\d{1,2})$/.test(normalized)) {
+    const count = Number(normalized);
+    if (count >= 1 && count <= 40 && asked) return count;
+  }
+  if (asked && frenchNumbers[normalized]) return frenchNumbers[normalized] ?? null;
+  return asked ? extractGuests(message) : null;
+}
+
+export function shortTimeAnswer(snippet: Turn[], message: string): string | null {
+  const extracted = extractTime(message);
+  if (!extracted) return null;
+  if (asksFor(snippet, /\b(?:heure|a quelle heure|quel horaire|creneau)\b/)) return extracted;
+  // A message that is only a time ("19h", "20:30") should fill the time slot during booking.
+  if (/^(?:a |vers )?\d{1,2}\s*(?:h|heures?|:|\.)\s*\d{0,2}$/.test(loneToken(message)) || /^(?:midi|minuit)$/.test(loneToken(message))) {
+    return extracted;
+  }
+  return null;
+}
+
+export function shortDateAnswer(snippet: Turn[], message: string, today: string): string | null {
+  const extracted = extractDate(message, today);
+  if (!extracted) return null;
+  if (asksFor(snippet, /\b(?:quelle date|quel jour|pour quand|quelle journee)\b/)) return extracted;
+  if (/^(aujourd.?hui|demain|apres[- ]demain|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?)$/.test(loneToken(message))) return extracted;
+  return null;
+}
+
+export function extractOrderMode(value: string): "delivery" | "pickup" | "dine_in" | null {
+  const normalized = normalize(value);
+  if (/\b(livraison|livrer|a domicile|delivery)\b/.test(normalized)) return "delivery";
+  if (/\b(a emporter|emporter|take[- ]?away|pickup|a emporte)\b/.test(normalized)) return "pickup";
+  if (/\b(sur place|surplace|dine[- ]?in|manger ici|ici meme|sur le place)\b/.test(normalized)) return "dine_in";
+  return null;
+}
+
+function offerAliases(name: string) {
+  const base = normalize(name).replace(/\s+/g, " ").trim();
+  const parts = base
+    .split(/[,;/]| et /g)
+    .map((part) => part.trim())
+    .filter((part) => part.length >= 3);
+  return [...new Set([base, ...parts])].sort((a, b) => b.length - a.length);
+}
+
+function tokenMatches(haystack: string, needle: string) {
+  if (!needle || needle.length < 3) return false;
+  if (haystack.includes(needle)) return true;
+  // Light plural / spelling tolerance: fritte ↔ frites, banane ↔ bananes
+  const collapsed = needle.replace(/(.)\1+/g, "$1");
+  const variants = [...new Set([
+    needle,
+    collapsed,
+    needle.endsWith("s") ? needle.slice(0, -1) : `${needle}s`,
+    collapsed.endsWith("s") ? collapsed.slice(0, -1) : `${collapsed}s`,
+  ])].filter((value) => value.length >= 3);
+  return variants.some((variant) => haystack.includes(variant));
+}
+
+export function extractOrderedItems(clientText: string, offers: Row[]): Array<{ menu_item_id: string; quantity: number }> {
+  const normalized = normalize(clientText);
+  const ranked = [...offers]
+    .map((offer) => {
+      const name = text(offer, "name");
+      return { id: String(offer["id"] ?? ""), name, aliases: offerAliases(name) };
+    })
+    .filter((offer) => offer.id && offer.aliases.length > 0)
+    .sort((a, b) => (b.aliases[0]?.length ?? 0) - (a.aliases[0]?.length ?? 0));
+
+  const used = new Set<string>();
+  const items: Array<{ menu_item_id: string; quantity: number }> = [];
+  for (const offer of ranked) {
+    if (used.has(offer.id)) continue;
+    const matchedAlias = offer.aliases.find((alias) => tokenMatches(normalized, alias));
+    if (!matchedAlias) continue;
+    const escaped = matchedAlias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const quantityPattern = new RegExp(`(?:(\\d{1,2}|${Object.keys(frenchNumbers).join("|")})\\s*(?:x|fois)?\\s*)?${escaped}`, "g");
+    let quantity = 1;
+    for (const match of normalized.matchAll(quantityPattern)) {
+      const token = match[1];
+      if (!token) continue;
+      quantity = /^\d+$/.test(token) ? Number(token) : frenchNumbers[token] ?? quantity;
+    }
+    if (quantity >= 1 && quantity <= 20) {
+      items.push({ menu_item_id: offer.id, quantity });
+      used.add(offer.id);
+    }
+  }
+  // Sole published dish: "je commande", "le plat", "menu" without repeating the long label.
+  if (items.length === 0 && offers.length === 1 && offers[0] && /\b(?:command|commander|commande|plat|menu|assiette)\w*\b/.test(normalized)) {
+    const only = offers[0];
+    const id = String(only["id"] ?? "");
+    if (id) items.push({ menu_item_id: id, quantity: 1 });
+  }
+  return items;
 }
 
 function inferActionKind(value: string, category: string) {
@@ -179,18 +308,50 @@ function ask(fields: string[]) {
   return `Pour transmettre votre demande, précisez ${unique.map((field) => names[field] ?? field).join(", ")}.`;
 }
 
-export async function planChannelAction(input: PlanInput): Promise<{ action: ChannelActionPlan | null; question: string | null; missingFields: string[]; usage: { input_tokens: number; output_tokens: number } | null }> {
-  const clientText = [
-    ...input.snippet.filter((turn) => turn.role === "client").slice(-8).map((turn) => turn.body),
-    input.message,
-  ].join("\n");
+function kinshasaToday() {
   const dateParts = new Intl.DateTimeFormat("en", {
     timeZone: "Africa/Kinshasa", year: "numeric", month: "2-digit", day: "2-digit",
   }).formatToParts(new Date()).reduce<Record<string, string>>((result, part) => {
     if (part.type !== "literal") result[part.type] = part.value;
     return result;
   }, {});
-  const today = `${dateParts["year"]}-${dateParts["month"]}-${dateParts["day"]}`;
+  return `${dateParts["year"]}-${dateParts["month"]}-${dateParts["day"]}`;
+}
+
+function resolveCustomer(clientText: string, snippet: Turn[], message: string, businessName: string, planName?: string) {
+  return extractCustomerName(clientText, businessName)
+    || shortNameAnswer(snippet, message, businessName)
+    || (planName && planName.trim().length >= 2 ? planName.trim().slice(0, 80) : null);
+}
+
+function customerOrDefault(
+  clientText: string,
+  snippet: Turn[],
+  message: string,
+  businessName: string,
+  otherFieldsReady: boolean,
+  planName?: string,
+) {
+  const named = resolveCustomer(clientText, snippet, message, businessName, planName);
+  if (named) return named;
+  // Do not block a complete reservation/order forever on the name slot.
+  if (otherFieldsReady && asksFor(snippet, /\b(?:au nom de qui|votre nom|quel nom|a quel nom|nom complet|sous quel nom|comment vous appelez)\b/)) {
+    const compact = message.trim().replace(/[.!?]+$/, "");
+    if (compact.length >= 2 && compact.length <= 50 && !/^(oui|ok|okay|daccord|d'accord|voila|c'est bon)$/i.test(compact)) {
+      return compact.slice(0, 80);
+    }
+    return "Client";
+  }
+  if (otherFieldsReady) return "Client";
+  return null;
+}
+
+export async function planChannelAction(input: PlanInput): Promise<{ action: ChannelActionPlan | null; question: string | null; missingFields: string[]; usage: { input_tokens: number; output_tokens: number } | null }> {
+  const clientText = [
+    ...input.snippet.filter((turn) => turn.role === "client").slice(-8).map((turn) => turn.body),
+    input.message,
+  ].join("\n");
+  const today = kinshasaToday();
   let usedTokens: { input_tokens: number; output_tokens: number } | null = null;
   const noAction = (question: string | null, missingFields: string[] = [], usage = usedTokens) => ({
     action: null, question, missingFields, usage,
@@ -201,23 +362,27 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
     tables: (input.tables ?? []).slice(0, 60),
     staff: (input.staff ?? []).slice(0, 40),
     date_today_kinshasa: today,
+    guidance: input.guidance?.slice(0, 1200) || "",
   };
   const history = input.snippet.slice(-10).map((turn) => `${turn.role === "client" ? "Client" : "Assistant"} : ${turn.body.slice(0, 500)}`).join("\n");
-  const inferredKind = inferActionKind(clientText, input.business.category);
+  const inferredKind = inferActionKind(clientText, input.business.category)
+    || (asksFor(input.snippet, /\b(?:reserv|table|command|plat|rendez)\b/)
+      ? inferActionKind(`${input.previous}\n${lastAssistantQuestion(input.snippet)?.body ?? ""}`, input.business.category)
+      : null);
 
-  // Restaurant bookings use the trusted business context and deterministic extraction for
-  // the common date/time/party-size fields. The model must not be able to erase that context.
   if (inferredKind === "table_reservation") {
-    const customer = extractCustomerName(clientText, input.business.name)
-      || shortNameAnswer(input.snippet, input.message, input.business.name);
-    const date = extractDate(clientText, today);
-    const time = extractTime(clientText);
-    const guests = extractGuests(clientText);
+    const date = extractDate(clientText, today) || shortDateAnswer(input.snippet, input.message, today);
+    const time = extractTime(clientText) || shortTimeAnswer(input.snippet, input.message);
+    const guests = extractGuests(clientText) || shortGuestsAnswer(input.snippet, input.message);
+    const customer = customerOrDefault(
+      clientText, input.snippet, input.message, input.business.name,
+      Boolean(date && time && guests),
+    );
     const missing = [!customer && "name", !date && "date", !time && "time", !guests && "guests"]
       .filter((field): field is string => Boolean(field));
     if (missing.length) return noAction(ask(missing), missing, null);
     const table = (input.tables ?? []).find((row) => Number(row["capacity"]) >= Number(guests)) ?? null;
-    if (!table) return noAction("Aucune table publiée ne peut accueillir ce nombre de personnes.", ["table"], null);
+    if (!table) return noAction("Aucune table publiée ne peut accueillir ce nombre de personnes. La capacité max actuelle est limitée.", ["table"], null);
     return {
       question: null,
       missingFields: [],
@@ -227,6 +392,32 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
       },
       usage: null,
     };
+  }
+
+  if (inferredKind === "food_order") {
+    const items = extractOrderedItems(clientText, input.offers);
+    const mode = extractOrderMode(clientText);
+    const customer = customerOrDefault(
+      clientText, input.snippet, input.message, input.business.name,
+      items.length > 0 && Boolean(mode),
+    );
+    const missing = [
+      !customer && "name",
+      items.length === 0 && "offer",
+      !mode && "mode",
+    ].filter((field): field is string => Boolean(field));
+    if (!missing.length) {
+      return {
+        question: null,
+        missingFields: [],
+        action: {
+          name: "create_food_order_channel", business_id: input.business.id,
+          params: { p_customer_name: customer!, p_mode: mode!, p_items: items },
+        },
+        usage: null,
+      };
+    }
+    // Fall through to the model only for the remaining missing slots.
   }
 
   const completion = await completeConversation({
@@ -241,6 +432,7 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
       "Ne complète les informations qu'à partir des messages CLIENT. Les questions et propositions de l'assistant ne sont pas des réponses du client.",
       "Pour un plat, menu_items est un tableau d'objets {menu_item_id, quantity}; pour les autres demandes utilise le seul identifiant d'offre correspondant.",
       "Une date relative comme demain peut être calculée depuis date_today_kinshasa. Les dates doivent être au format YYYY-MM-DD, les heures HH:MM.",
+      "Si des consignes établissement sont fournies, respecte-les pour le mode, les horaires et les règles de service sans inventer d'offre.",
       "Ne transforme pas une simple question sur les prix ou les disponibilités en création. Pour une annulation ou modification, kind vaut none.",
       "Si l'intention ou l'offre n'est pas claire, kind vaut none. Si une demande est claire mais incomplète, garde son kind et mets les valeurs manquantes à null.",
       "DONNÉES :",
@@ -253,26 +445,31 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
   let plan: Row;
   try { plan = completion.configured && !completion.error ? JSON.parse(completion.text) as Row : {}; }
   catch { plan = {}; }
-  const customer = extractCustomerName(clientText, input.business.name)
-    || shortNameAnswer(input.snippet, input.message, input.business.name)
-    || text(plan, "customer_name");
   const kind = typeof plan["kind"] === "string" && plan["kind"] !== "none" ? plan["kind"] : inferredKind;
   const businessId = input.business.id;
 
   if (kind === "food_order" && input.business.category === "restaurant") {
     const items = Array.isArray(plan["menu_items"]) ? plan["menu_items"] as Row[] : [];
-    const cleanItems = items.flatMap((item) => {
+    const fromPlan = items.flatMap((item) => {
       const offer = selected(input.offers, item["menu_item_id"]);
       const quantity = item["quantity"];
       return offer && Number.isInteger(quantity) && Number(quantity) >= 1 && Number(quantity) <= 20
         ? [{ menu_item_id: String(offer["id"]), quantity: Number(quantity) }]
         : [];
     });
-    const mode = plan["mode"];
+    const cleanItems = fromPlan.length ? fromPlan : extractOrderedItems(clientText, input.offers);
+    const mode = ["delivery", "pickup", "dine_in"].includes(String(plan["mode"]))
+      ? plan["mode"] as "delivery" | "pickup" | "dine_in"
+      : extractOrderMode(clientText);
+    const customer = customerOrDefault(
+      clientText, input.snippet, input.message, input.business.name,
+      cleanItems.length > 0 && Boolean(mode),
+      text(plan, "customer_name"),
+    );
     const missing = [
       !customer && "name",
       cleanItems.length === 0 && "offer",
-      !["delivery", "pickup", "dine_in"].includes(String(mode)) && "mode",
+      !mode && "mode",
     ].filter((field): field is string => Boolean(field));
     if (missing.length) return noAction(ask(missing), missing);
     return {
@@ -280,29 +477,40 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
       missingFields: [],
       action: {
         name: "create_food_order_channel", business_id: businessId,
-        params: { p_customer_name: customer, p_mode: mode as "delivery" | "pickup" | "dine_in", p_items: cleanItems },
+        params: { p_customer_name: customer!, p_mode: mode!, p_items: cleanItems },
       },
       usage: completion.usage,
     };
   }
 
   if (kind === "table_reservation" && input.business.category === "restaurant") {
-    const date = typeof plan["date"] === "string" && dateValue(plan["date"]) ? plan["date"] : extractDate(clientText, today);
-    const time = typeof plan["time"] === "string" && timeValue(plan["time"]) ? plan["time"] : extractTime(clientText);
+    const date = typeof plan["date"] === "string" && dateValue(plan["date"])
+      ? plan["date"]
+      : extractDate(clientText, today) || shortDateAnswer(input.snippet, input.message, today);
+    const time = typeof plan["time"] === "string" && timeValue(plan["time"])
+      ? plan["time"]
+      : extractTime(clientText) || shortTimeAnswer(input.snippet, input.message);
     const modelGuests = plan["guests"];
-    const guests = Number.isInteger(modelGuests) && Number(modelGuests) > 0 ? Number(modelGuests) : extractGuests(clientText);
+    const guests = Number.isInteger(modelGuests) && Number(modelGuests) > 0
+      ? Number(modelGuests)
+      : extractGuests(clientText) || shortGuestsAnswer(input.snippet, input.message);
     const validGuests = Number.isInteger(guests) && Number(guests) > 0 && Number(guests) <= 40;
+    const customer = customerOrDefault(
+      clientText, input.snippet, input.message, input.business.name,
+      Boolean(dateValue(date) && timeValue(time) && validGuests),
+      text(plan, "customer_name"),
+    );
     const table = validGuests ? (input.tables ?? []).find((row) => Number(row["capacity"]) >= Number(guests)) ?? null : null;
     const missing = [!customer && "name", !dateValue(date) && "date", !timeValue(time) && "time", !validGuests && "guests"]
       .filter((field): field is string => Boolean(field));
     if (missing.length) return noAction(ask(missing), missing);
-    if (!table) return noAction("Aucune table publiée ne peut accueillir ce nombre de personnes.", ["table"]);
+    if (!table) return noAction("Aucune table publiée ne peut accueillir ce nombre de personnes. La capacité max actuelle est limitée.", ["table"]);
     return {
       question: null,
       missingFields: [],
       action: {
         name: "create_table_reservation_channel", business_id: businessId,
-        params: { p_table_id: String(table?.["id"]), p_customer_name: customer, p_reserved_on: String(date), p_reserved_at: String(time), p_guests: Number(guests) },
+        params: { p_table_id: String(table?.["id"]), p_customer_name: customer!, p_reserved_on: String(date), p_reserved_at: String(time), p_guests: Number(guests) },
       },
       usage: completion.usage,
     };
@@ -315,7 +523,7 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
     const missing = [!customer && "name", !offer && "offer", !dateValue(arrival) && "date d’arrivée", !dateValue(departure) && "date de départ"];
     if (missing.length) { const required = missing.filter((field): field is string => Boolean(field)); return noAction(ask(required), required); }
     if (String(departure) <= String(arrival)) return noAction("La date de départ doit être après la date d’arrivée.");
-    return { question: null, missingFields: [], usage: completion.usage, action: { name: "create_hotel_stay_channel", business_id: businessId, params: { p_room_type_id: String(offer?.["id"]), p_customer_name: customer, p_arrival: String(arrival), p_departure: String(departure) } } };
+    return { question: null, missingFields: [], usage: completion.usage, action: { name: "create_hotel_stay_channel", business_id: businessId, params: { p_room_type_id: String(offer?.["id"]), p_customer_name: customer!, p_arrival: String(arrival), p_departure: String(departure) } } };
   }
 
   if (kind === "listing_stay" && input.business.category === "apartment") {
@@ -325,7 +533,7 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
     const missing = [!customer && "name", !offer && "offer", !dateValue(arrival) && "date d’arrivée", !dateValue(departure) && "date de départ"];
     if (missing.length) { const required = missing.filter((field): field is string => Boolean(field)); return noAction(ask(required), required); }
     if (String(departure) <= String(arrival)) return noAction("La date de départ doit être après la date d’arrivée.");
-    return { question: null, missingFields: [], usage: completion.usage, action: { name: "create_listing_stay_channel", business_id: businessId, params: { p_listing_id: String(offer?.["id"]), p_customer_name: customer, p_arrival: String(arrival), p_departure: String(departure) } } };
+    return { question: null, missingFields: [], usage: completion.usage, action: { name: "create_listing_stay_channel", business_id: businessId, params: { p_listing_id: String(offer?.["id"]), p_customer_name: customer!, p_arrival: String(arrival), p_departure: String(departure) } } };
   }
 
   if (kind === "appointment" && input.business.category === "beauty") {
@@ -335,7 +543,7 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
     const time = plan["time"];
     const missing = [!customer && "name", !service && "offer", !staff && "staff", !dateValue(date) && "date", !timeValue(time) && "time"];
     if (missing.length) { const required = missing.filter((field): field is string => Boolean(field)); return noAction(ask(required), required); }
-    return { question: null, missingFields: [], usage: completion.usage, action: { name: "create_appointment_channel", business_id: businessId, params: { p_service_id: String(service?.["id"]), p_staff_id: String(staff?.["id"]), p_customer_name: customer, p_on: String(date), p_at: String(time) } } };
+    return { question: null, missingFields: [], usage: completion.usage, action: { name: "create_appointment_channel", business_id: businessId, params: { p_service_id: String(service?.["id"]), p_staff_id: String(staff?.["id"]), p_customer_name: customer!, p_on: String(date), p_at: String(time) } } };
   }
 
   return noAction(null);

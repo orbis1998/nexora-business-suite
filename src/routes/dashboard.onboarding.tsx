@@ -56,6 +56,7 @@ function Onboarding() {
       city: String(form.get("city") ?? ""),
       country: String(form.get("country") ?? ""),
       timezone: String(form.get("timezone") ?? "Africa/Kinshasa"),
+      assistantInstructions: String(form.get("assistantInstructions") ?? "").slice(0, 4000),
     };
     try {
       if (current) {
@@ -123,6 +124,17 @@ function Onboarding() {
           </div>
           <label className="grid gap-1 text-sm">Horaires
             <input name="hours" defaultValue={current?.hoursText ?? ""} className={fieldClass} />
+          </label>
+          <label className="grid gap-1 text-sm">Consignes pour l’assistant NEXORA
+            <textarea
+              name="assistantInstructions"
+              rows={4}
+              maxLength={4000}
+              defaultValue={current?.assistantInstructions ?? ""}
+              className={fieldClass}
+              placeholder="Ex. Accepter les réservations jusqu’à 21 h, proposer d’abord les plats du jour, rappeler que la livraison est limitée à Gombe."
+            />
+            <span className="text-xs font-normal text-muted-foreground">Ces consignes s’appliquent quand un client parle de votre établissement sur WhatsApp.</span>
           </label>
           <Button type="submit" className="w-fit">{current ? "Enregistrer" : "Créer l'établissement"}</Button>
         </form>

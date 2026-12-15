@@ -151,7 +151,7 @@ function MediaPage() {
                   <input
                     type="file"
                     multiple
-                    accept="image/jpeg,image/png,image/webp,image/avif,video/mp4,video/webm"
+                    accept="image/jpeg,image/jpg,image/png,image/webp,image/avif,video/mp4,video/webm,.jpg,.jpeg,.png,.webp,.avif,.mp4,.webm"
                     className={`${fieldClass} file:mr-3 file:rounded-md file:border-0 file:bg-secondary file:px-3 file:py-1.5 file:text-xs file:font-medium`}
                     onChange={(event) => setFiles(Array.from(event.currentTarget.files ?? []))}
                   />

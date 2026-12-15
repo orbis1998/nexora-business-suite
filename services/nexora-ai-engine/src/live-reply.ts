@@ -70,6 +70,34 @@ function suggestedBusinesses(snippet: Turn[], catalog: ApprovedEstablishment[]) 
   return [];
 }
 
+function rememberedBusinesses(snippet: Turn[], catalog: ApprovedEstablishment[], message: string) {
+  const current = findBusinessMentions(message, catalog);
+  if (current.length === 1) return current;
+  const suggestions = suggestedBusinesses(snippet, catalog);
+  if (suggestions.length === 1) return suggestions;
+  for (const turn of [...snippet].reverse().slice(0, 14)) {
+    const mentioned = findBusinessMentions(turn.body, catalog);
+    if (mentioned.length === 1) return mentioned;
+  }
+  return [];
+}
+
+function formatGuidance(rows: Record<string, unknown>[]) {
+  const row = rows[0];
+  if (!row) return "";
+  const parts = [
+    typeof row["tagline"] === "string" && row["tagline"].trim() ? `Accroche : ${row["tagline"].trim()}` : "",
+    typeof row["hours_text"] === "string" && row["hours_text"].trim() ? `Horaires : ${row["hours_text"].trim()}` : "",
+    typeof row["assistant_instructions"] === "string" && row["assistant_instructions"].trim()
+      ? `Consignes établissement : ${row["assistant_instructions"].trim()}`
+      : "",
+    typeof row["house_rules"] === "string" && row["house_rules"].trim()
+      ? `Règles / notes : ${row["house_rules"].trim()}`
+      : "",
+  ].filter(Boolean);
+  return parts.join("\n").slice(0, 1600);
+}
+
 function isBriefGreeting(message: string) {
   const compact = normalize(message).replace(/[!?.…,]/g, " ").replace(/\s+/g, " ").trim();
   if (!compact || compact.length > 48) return false;
@@ -79,7 +107,13 @@ function isBriefGreeting(message: string) {
 function isActionRequest(message: string) {
   const value = normalize(message).replace(/\s+/g, " ").trim();
   if (/\b(?:annul|modifi|changer|deplac)\w*\b/.test(value)) return false;
-  return /\b(?:je (?:veux|voudrais|souhaite|desire) (?:faire (?:une )?reservation|reserver|commander|passer commande|prendre rendez[- ]?vous)|j'aimerais (?:reserver|commander|prendre rendez[- ]?vous)|je reserve\b|nous (?:voulons|voudrions|souhaitons) (?:reserver|commander)|(?:reserver|reservation) (?:une table|un hotel|un logement|pour|le|a|au|du)|faire (?:une )?reservation|passer commande|commander (?:un|une|des|le|la)|prendre rendez[- ]?vous|book (?:a table|for)|place an order)\b/.test(value);
+  if (/\b(?:je (?:veux|voudrais|souhaite|desire) (?:faire (?:une )?reservation|reserver|commander|passer commande|prendre rendez[- ]?vous|une table|un table)|j'aimerais (?:reserver|commander|prendre rendez[- ]?vous|une table)|je reserve\b|nous (?:voulons|voudrions|souhaitons) (?:reserver|commander)|(?:reserver|reservation) (?:une table|un hotel|un logement|pour|le|a|au|du)|faire (?:une )?reservation|passer commande|commander (?:un|une|des|le|la)|prendre rendez[- ]?vous|book (?:a table|for)|place an order)\b/.test(value)) {
+    return true;
+  }
+  // Colloquial restaurant asks often omit the verb "réserver/commander".
+  if (/\b(?:table|reserv)\w*\b/.test(value) && /\b(?:pour|demain|aujourd|personnes?|\d{1,2}\s*h|\d{1,2}:\d{2})\b/.test(value)) return true;
+  if (/\b(?:command|commander|commande|a emporter|livraison)\w*\b/.test(value)) return true;
+  return false;
 }
 
 function isActionFollowUp(snippet: Turn[], message: string) {
@@ -89,15 +123,15 @@ function isActionFollowUp(snippet: Turn[], message: string) {
   const previousAssistant = [...snippet].reverse().find((turn) => turn.role !== "client");
   if (!previousAssistant) return false;
   const question = normalize(previousAssistant.body);
-  const asksForBookingDetails = /\b(?:reserv|command|table|rendez vous|au nom de qui)\b/.test(question)
-    && /\b(?:precis|indiqu|nom|date|heure|personne|combien|souhait|confirme|quel|quelle)\w*\b/.test(question);
+  const asksForBookingDetails = /\b(?:reserv|command|table|rendez|nom|date|heure|personne|plat|offre|emporter|livraison|sur place)\b/.test(question)
+    && /\b(?:precis|indiqu|nom|date|heure|personne|combien|souhait|confirme|quel|quelle|comment vous|a quel|pour combien|mode)\w*\b/.test(question);
   if (asksForBookingDetails) return true;
   const askedForBusiness = /\b(?:quel|quelle|indique|precise|nom)\w*\b/.test(question)
     && /\b(?:etablissement|restaurant|adresse)\b/.test(question);
   const priorBookingRequest = snippet.some((turn) => turn.role === "client" && isActionRequest(turn.body));
   if (askedForBusiness && priorBookingRequest) return true;
-  const isWaitingForDetails = /\b(?:il me manque|precisez|indiquez|dites moi|pour continuer)\b/.test(question);
-  return isWaitingForDetails && priorBookingRequest;
+  const isWaitingForDetails = /\b(?:il me manque|precisez|indiquez|dites moi|pour continuer|a quel nom|quelle date|quelle heure|combien|quel plat)\b/.test(question);
+  return isWaitingForDetails && (priorBookingRequest || asksForBookingDetails);
 }
 
 function actionQuestionFallback(input: {
@@ -114,53 +148,22 @@ function actionQuestionFallback(input: {
   if (field === "date") return `Quelle date vous conviendrait pour ${name} ?`;
   if (field === "time") return `À quelle heure souhaitez-vous réserver chez ${name} ?`;
   if (field === "guests") return `Pour combien de personnes souhaitez-vous réserver chez ${name} ?`;
-  if (field === "offer") return `Quel plat ou quelle offre de ${name} souhaitez-vous ?`;
+  if (field === "offer") return `Quel plat ou quelle offre de ${name} souhaitez-vous ? Donnez le nom exact publié sur la fiche.`;
   if (field === "mode") return `Vous préférez commander chez ${name} sur place, à emporter ou en livraison ?`;
   if (field === "staff") return `Avec quel membre de l’équipe de ${name} souhaitez-vous prendre rendez-vous ?`;
-  if (field === "table") return "Je ne trouve pas de table adaptée pour le moment. Voulez-vous essayer un autre créneau ou un autre nombre de personnes ?";
+  if (field === "table") return "Je ne trouve pas de table adaptée pour le moment. Proposez un autre nombre de personnes (4 maximum si besoin) ou un autre créneau.";
   return `Que souhaitez-vous réserver chez ${name} ?`;
 }
 
-async function composeActionClarification(input: {
-  apiKey: string;
-  message: string;
-  previous: string;
-  snippet: Turn[];
-  instructions: string;
+function composeActionClarification(input: {
   business?: ApprovedEstablishment;
   missingFields: string[];
   unavailable?: boolean;
   unavailableText?: string;
-  fetchImpl?: typeof fetch;
 }) {
-  const fallback = actionQuestionFallback(input);
-  if (input.unavailable) return fallback;
-  const history = input.snippet.slice(-6).map((turn) => `${turn.role === "client" ? "Client" : "NEXORA"} : ${turn.body.slice(0, 240)}`).join("\n");
-  const completion = await completeConversation({
-    apiKey: input.apiKey,
-    message: [
-      `Historique récent :\n${history}`,
-      `Dernière question de précision à poser : ${fallback}`,
-      `Message du client : ${input.message.slice(0, 300)}`,
-    ].filter(Boolean).join("\n\n"),
-    instructions: [
-      CONVERSATION_RULES,
-      "Réponds par une seule question naturelle et très courte (une phrase, moins de 20 mots).",
-      "Demande uniquement le premier renseignement manquant dans la question fournie. Ne demande pas à nouveau une information déjà donnée.",
-      "N'annonce jamais qu'une demande est enregistrée, envoyée, confirmée ou validée.",
-      "N'emploie aucun vocabulaire de programmation, de registre, de base de données ou de système.",
-      "Respecte le ton, la langue et le vocabulaire des consignes opérateur ci-dessous, sans modifier le sens de la question.",
-      input.instructions.trim() || "Ton professionnel, chaleureux et concis.",
-      `Établissement autorisé : ${input.business?.name ?? "à préciser par le client"}.`,
-    ].join("\n"),
-    ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
-  });
-  const reply = completion.text.trim().replace(/^['"“”]+|['"“”]+$/g, "");
-  if (completion.error || !completion.configured || !reply.includes("?") || reply.length > 180
-      || /aucun établissement approuvé|registre|base de données|api|erreur|enregistrée|transmise|confirmée|validée/i.test(reply)) {
-    return fallback;
-  }
-  return reply;
+  // Keep a stable wording so short client answers (e.g. "4", "19h", "Jean") can be parsed reliably.
+  // Free-form rephrasing was causing the same slot to be asked forever.
+  return actionQuestionFallback(input);
 }
 
 function listEstablishments(found: ApprovedEstablishment[]) {
@@ -223,8 +226,8 @@ export async function groundedLiveReply(input: {
   const snippet = Array.isArray(input.snippet) ? input.snippet : [];
   const currentMatches = findBusinessMentions(input.message, input.catalog);
   const catalogForClassifier = currentMatches.length ? currentMatches : input.catalog;
-  const suggestions = suggestedBusinesses(snippet, input.catalog);
   const actionFollowUp = isActionFollowUp(snippet, input.message);
+  const remembered = rememberedBusinesses(snippet, input.catalog, input.message);
   const classify = await completeConversation({
     apiKey: input.apiKey,
     message: JSON.stringify({
@@ -252,14 +255,23 @@ export async function groundedLiveReply(input: {
   if (isActionRequest(input.message) || actionFollowUp) intent = "action";
   const ids = new Set(Array.isArray(choice.ids) ? choice.ids.slice(0, 4) : []);
   const classifiedBusinesses = input.catalog.filter((row) => ids.has(row.id));
-  const found = currentMatches.length === 1
+  let found = currentMatches.length === 1
     ? currentMatches
-    : intent === "action" && suggestions.length === 1
-      ? suggestions
-      : classifiedBusinesses;
+    : intent === "action" && remembered.length === 1
+      ? remembered
+      : classifiedBusinesses.length === 1
+        ? classifiedBusinesses
+        : remembered.length === 1
+          ? remembered
+          : classifiedBusinesses;
+  // With a single approved establishment in the live catalog, never bounce on "which business?".
+  if ((found.length !== 1 || !found[0]) && input.catalog.length === 1 && input.catalog[0]) {
+    found = [input.catalog[0]];
+  }
   let action: ChannelActionPlan | null = null;
   let actionUsage: { input_tokens: number; output_tokens: number } | null = null;
   let clarification: { business?: ApprovedEstablishment; missingFields: string[]; unavailable?: boolean; unavailableText?: string } | null = null;
+  let operatorInstructions = input.instructions;
   if (isBriefGreeting(input.message) && !isActionRequest(input.message)) intent = "greeting";
 
   let facts: string = policy.none;
@@ -281,9 +293,16 @@ export async function groundedLiveReply(input: {
     } else {
       const business = found[0];
       const rpc = rpcForCategory[business.category];
-      const offers = rpc ? await input.loadDetails(rpc, business.id) : [];
-      const tables = business.category === "restaurant" ? await input.loadDetails("get_public_restaurant_tables", business.id) : [];
-      const staff = business.category === "beauty" ? await input.loadDetails("get_public_staff", business.id) : [];
+      const [offers, tables, staff, guidanceRows] = await Promise.all([
+        rpc ? input.loadDetails(rpc, business.id) : Promise.resolve([]),
+        business.category === "restaurant" ? input.loadDetails("get_public_restaurant_tables", business.id) : Promise.resolve([]),
+        business.category === "beauty" ? input.loadDetails("get_public_staff", business.id) : Promise.resolve([]),
+        input.loadDetails("get_public_business_guidance", business.id).catch(() => []),
+      ]);
+      const guidance = formatGuidance(guidanceRows);
+      if (guidance) {
+        operatorInstructions = [input.instructions.trim(), guidance].filter(Boolean).join("\n");
+      }
       const plan = await planChannelAction({
         apiKey: input.apiKey,
         message: input.message,
@@ -293,6 +312,7 @@ export async function groundedLiveReply(input: {
         offers,
         tables,
         staff,
+        guidance,
         ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
       });
       action = plan.action;
@@ -308,7 +328,12 @@ export async function groundedLiveReply(input: {
   } else if (intent === "details" && found.length === 1 && found[0]) {
     const row = found[0];
     const rpc = rpcForCategory[row.category];
-    const items = rpc ? await input.loadDetails(rpc, row.id) : [];
+    const [items, guidanceRows] = await Promise.all([
+      rpc ? input.loadDetails(rpc, row.id) : Promise.resolve([]),
+      input.loadDetails("get_public_business_guidance", row.id).catch(() => []),
+    ]);
+    const guidance = formatGuidance(guidanceRows);
+    if (guidance) operatorInstructions = [input.instructions.trim(), guidance].filter(Boolean).join("\n");
     const offers = items.slice(0, 8).flatMap((item) => {
       const name = item["name"];
       const price = item["price_cents"] ?? item["nightly_cents"];
@@ -317,8 +342,9 @@ export async function groundedLiveReply(input: {
     });
     facts = [
       `${row.name}${row.commune || row.city ? ` — ${row.commune || row.city}` : ""}`,
+      guidance,
       offers.join("\n") || "Aucune offre publiée dans NEXORA.",
-    ].join("\n");
+    ].filter(Boolean).join("\n");
   } else if (intent === "clarify") {
   facts = [
     "Il manque une précision utile (type d'établissement, quartier ou nom).",
@@ -343,17 +369,11 @@ export async function groundedLiveReply(input: {
 
   // Do not let free-form generation turn an incomplete or failed plan into a false booking confirmation.
   if (intent === "action") {
-    const text = await composeActionClarification({
-      apiKey: input.apiKey,
-      message: input.message,
-      previous: input.previous,
-      snippet,
-      instructions: input.instructions,
+    const text = composeActionClarification({
       ...(clarification?.business ? { business: clarification.business } : {}),
       missingFields: clarification?.missingFields ?? ["intent"],
       ...(clarification?.unavailable ? { unavailable: true } : {}),
       ...(clarification?.unavailableText ? { unavailableText: clarification.unavailableText } : {}),
-      ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
     });
     return {
       configured: true,
@@ -368,7 +388,7 @@ export async function groundedLiveReply(input: {
     apiKey: input.apiKey,
     message: input.message,
     previous: input.previous,
-    instructions: input.instructions,
+    instructions: operatorInstructions,
     snippet,
     facts,
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),

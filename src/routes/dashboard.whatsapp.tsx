@@ -47,6 +47,7 @@ function ContactPage() {
         city: current.city,
         country: current.country,
         timezone: current.timezone,
+        assistantInstructions: current.assistantInstructions,
       });
       setBusinesses((rows) => rows.map((row) => row.id === current.id ? { ...row, phone } : row));
       toast.success("Numéro WhatsApp enregistré.");

@@ -7,6 +7,7 @@ export type BusinessSummary = {
   category: Category;
   tagline: string;
   hoursText: string;
+  assistantInstructions: string;
   timezone: string;
   status: string;
   active: boolean;
@@ -76,7 +77,7 @@ export async function fetchMyBusinesses(): Promise<BusinessSummary[]> {
     await supabase
       .from("business_members")
       .select(
-        "role, businesses(id, name, category, tagline, hours_text, timezone, status, active, business_locations(address, commune, city, country), business_contacts(phone))",
+        "role, businesses(id, name, category, tagline, hours_text, assistant_instructions, timezone, status, active, business_locations(address, commune, city, country), business_contacts(phone))",
       )
       .eq("user_id", user.id),
   );
@@ -92,6 +93,7 @@ export async function fetchMyBusinesses(): Promise<BusinessSummary[]> {
         category: textField(business, "category") as Category,
         tagline: textField(business, "tagline"),
         hoursText: textField(business, "hours_text"),
+        assistantInstructions: textField(business, "assistant_instructions"),
         timezone: textField(business, "timezone") || "Africa/Kinshasa",
         status: textField(business, "status"),
         active: Boolean(business["active"]),
@@ -116,6 +118,7 @@ export type ProfileInput = {
   city: string;
   country: string;
   timezone: string;
+  assistantInstructions?: string;
   category?: Category;
 };
 
@@ -132,6 +135,7 @@ export async function createBusiness(input: ProfileInput & { category: Category 
       p_city: input.city,
       p_country: input.country,
       p_timezone: input.timezone,
+      p_assistant_instructions: input.assistantInstructions ?? "",
     }),
   );
   return String(data);
@@ -150,6 +154,9 @@ export async function updateBusinessProfile(businessId: string, input: ProfileIn
       p_city: input.city,
       p_country: input.country,
       p_timezone: input.timezone,
+      ...(input.assistantInstructions !== undefined
+        ? { p_assistant_instructions: input.assistantInstructions }
+        : { p_assistant_instructions: null }),
     }),
   );
 }
@@ -221,20 +228,48 @@ export async function fetchBusinessMedia(businessId: string) {
   return signBusinessMedia(media as Omit<BusinessMedia, "signed_url">[]);
 }
 
+const MEDIA_TYPE_ALIASES: Record<string, string> = {
+  "image/jpg": "image/jpeg",
+  "image/pjpeg": "image/jpeg",
+  "image/x-png": "image/png",
+};
+
+const MEDIA_EXTENSION_TYPES: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  avif: "image/avif",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+};
+
+export function resolveBusinessMediaType(file: Pick<File, "type" | "name">) {
+  const raw = (file.type || "").toLowerCase().trim();
+  const aliased = MEDIA_TYPE_ALIASES[raw] ?? raw;
+  if (/^image\/(jpeg|png|webp|avif)$|^video\/(mp4|webm)$/.test(aliased)) return aliased;
+  const extension = file.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "") ?? "";
+  return MEDIA_EXTENSION_TYPES[extension] ?? "";
+}
+
 export async function uploadBusinessMedia(businessId: string, file: File, altText: string) {
-  if (!/^image\/(jpeg|png|webp|avif)$|^video\/(mp4|webm)$/.test(file.type)) {
+  const contentType = resolveBusinessMediaType(file);
+  if (!contentType) {
     throw new Error("Format non accepté. Utilisez JPG, PNG, WebP, AVIF, MP4 ou WebM.");
   }
   if (file.size > 20 * 1024 * 1024) throw new Error("Chaque fichier doit faire 20 Mo maximum.");
-  const extension = file.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "") || (file.type.startsWith("video/") ? "mp4" : "jpg");
-  const path = `${businessId}/${crypto.randomUUID()}.${extension}`;
+  if (file.size <= 0) throw new Error("Le fichier est vide. Choisissez une autre image ou vidéo.");
+  const extension = file.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "")
+    || (contentType.startsWith("video/") ? "mp4" : "jpg");
+  const path = `${businessId}/${crypto.randomUUID()}.${extension === "jpeg" ? "jpg" : extension}`;
   const storage = client().storage.from("business-media");
-  const uploaded = await storage.upload(path, file, { contentType: file.type, cacheControl: "3600", upsert: false });
+  const uploaded = await storage.upload(path, file, { contentType, cacheControl: "3600", upsert: false });
   if (uploaded.error) throw new Error(businessMediaUploadError(uploaded.error.message));
   const inserted = await client().from("business_media").insert({
     business_id: businessId,
     object_path: path,
-    media_type: file.type.startsWith("video/") ? "video" : "image",
+    media_type: contentType.startsWith("video/") ? "video" : "image",
     alt_text: altText.trim() || file.name.slice(0, 240),
   });
   if (inserted.error) {
@@ -251,8 +286,8 @@ function businessMediaUploadError(message: string) {
   if (/payload too large|entity too large|file size|maximum.*size|413/.test(value)) {
     return "Le fichier dépasse la limite de 20 Mo. Réduisez sa taille puis réessayez.";
   }
-  if (/mime|content.?type|unsupported.*type/.test(value)) {
-    return "Format non accepté. Utilisez une image JPG, PNG, WebP ou AVIF, ou une vidéo MP4 ou WebM.";
+  if (/mime|content.?type|unsupported.*type|invalid.*type/.test(value)) {
+    return "Format non accepté. Utilisez une image JPG, PNG, WebP ou AVIF, ou une vidéo MP4 ou WebM (pas HEIC ni MOV).";
   }
   if (/bucket.*not found|storage.*not configured/.test(value)) {
     return "Le stockage des médias n’est pas configuré. Réessayez plus tard ou contactez l’administrateur.";
