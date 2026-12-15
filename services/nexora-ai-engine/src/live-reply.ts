@@ -11,9 +11,8 @@ const rpcForCategory: Record<string, string> = {
   apartment: "get_public_listings", beauty: "get_public_services",
 };
 const policy = {
-  none: "Le registre NEXORA ne contient aucun établissement actif et approuvé qui correspond à cette demande.",
-  availability: "Je ne peux pas confirmer une disponibilité ici. Donnez le nom de l’établissement pour voir les offres publiées dans NEXORA.",
-  action: "Il me manque le nom de l’établissement ou les informations nécessaires pour transmettre votre demande.",
+  none: "Je n’ai pas encore trouvé d’adresse qui corresponde. On peut essayer un autre quartier ou un autre type d’établissement.",
+  availability: "Je peux vous présenter les offres publiées par l’établissement, mais je ne peux pas confirmer un créneau sans validation.",
 } as const;
 const money = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "USD" });
 
@@ -21,6 +20,54 @@ type Turn = { role: string; body: string };
 
 function normalize(value: string) {
   return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
+function editDistance(a: string, b: string) {
+  const row = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i++) {
+    let diagonal = row[0]!;
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const above = row[j]!;
+      row[j] = Math.min(row[j]! + 1, row[j - 1]! + 1, diagonal + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diagonal = above;
+    }
+  }
+  return row[b.length]!;
+}
+
+function findBusinessMentions(message: string, catalog: ApprovedEstablishment[]) {
+  const normalized = normalize(message);
+  const messageTokens = normalized.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return catalog.filter((business) => {
+    const name = normalize(business.name).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    if (!name) return false;
+    if (normalized.includes(name)) return true;
+    const nameTokens = name.split(/\s+/).filter((token) => token.length >= 4);
+    if (nameTokens.length === 0) return false;
+    let exact = 0;
+    let matched = 0;
+    for (const token of nameTokens) {
+      if (messageTokens.includes(token)) {
+        exact++;
+        matched++;
+        continue;
+      }
+      const threshold = token.length >= 9 ? 2 : 1;
+      if (messageTokens.some((candidate) => candidate.length >= 4 && editDistance(token, candidate) <= threshold)) matched++;
+    }
+    return matched === nameTokens.length && (nameTokens.length === 1 ? exact === 1 : exact >= 1);
+  });
+}
+
+function suggestedBusinesses(snippet: Turn[], catalog: ApprovedEstablishment[]) {
+  for (const turn of [...snippet].reverse().filter((row) => row.role !== "client").slice(0, 8)) {
+    const body = normalize(turn.body);
+    if (!/\b(?:suggere|propose|recommande|conseille|voici)\b/.test(body)) continue;
+    const mentioned = catalog.filter((business) => body.includes(normalize(business.name)));
+    if (mentioned.length === 1) return mentioned;
+  }
+  return [];
 }
 
 function isBriefGreeting(message: string) {
@@ -38,11 +85,82 @@ function isActionRequest(message: string) {
 function isActionFollowUp(snippet: Turn[], message: string) {
   const current = normalize(message).replace(/\s+/g, " ").trim();
   if (/^(?:non|pas vraiment|annul|laisse tomber|autre question)\b/.test(current)) return false;
+  if (message.includes("?") || /^(?:pourquoi|comment|quel est|quelle est|ou est|combien (?:coute|coûte))\b/.test(current)) return false;
   const previousAssistant = [...snippet].reverse().find((turn) => turn.role !== "client");
-  if (!previousAssistant || !previousAssistant.body.includes("?")) return false;
+  if (!previousAssistant) return false;
   const question = normalize(previousAssistant.body);
-  return /\b(?:reserv|command|table|rendez vous)\b/.test(question)
-    && /\b(?:precis|indiqu|nom|date|heure|personne|combien|souhait|confirme)\w*\b/.test(question);
+  const asksForBookingDetails = /\b(?:reserv|command|table|rendez vous|au nom de qui)\b/.test(question)
+    && /\b(?:precis|indiqu|nom|date|heure|personne|combien|souhait|confirme|quel|quelle)\w*\b/.test(question);
+  if (asksForBookingDetails) return true;
+  const askedForBusiness = /\b(?:quel|quelle|indique|precise|nom)\w*\b/.test(question)
+    && /\b(?:etablissement|restaurant|adresse)\b/.test(question);
+  const priorBookingRequest = snippet.some((turn) => turn.role === "client" && isActionRequest(turn.body));
+  if (askedForBusiness && priorBookingRequest) return true;
+  const isWaitingForDetails = /\b(?:il me manque|precisez|indiquez|dites moi|pour continuer)\b/.test(question);
+  return isWaitingForDetails && priorBookingRequest;
+}
+
+function actionQuestionFallback(input: {
+  business?: ApprovedEstablishment;
+  missingFields: string[];
+  unavailable?: boolean;
+  unavailableText?: string;
+}) {
+  if (input.unavailable) return input.unavailableText || "Je ne peux pas prendre cette demande ici. Vous pouvez contacter l’établissement depuis sa fiche NEXORA.";
+  const name = input.business?.name;
+  const field = input.missingFields[0];
+  if (!input.business || field === "business") return "Quel établissement souhaitez-vous réserver ?";
+  if (field === "name") return `Pour ${name}, à quel nom dois-je noter la réservation ?`;
+  if (field === "date") return `Quelle date vous conviendrait pour ${name} ?`;
+  if (field === "time") return `À quelle heure souhaitez-vous réserver chez ${name} ?`;
+  if (field === "guests") return `Pour combien de personnes souhaitez-vous réserver chez ${name} ?`;
+  if (field === "offer") return `Quel plat ou quelle offre de ${name} souhaitez-vous ?`;
+  if (field === "mode") return `Vous préférez commander chez ${name} sur place, à emporter ou en livraison ?`;
+  if (field === "staff") return `Avec quel membre de l’équipe de ${name} souhaitez-vous prendre rendez-vous ?`;
+  if (field === "table") return "Je ne trouve pas de table adaptée pour le moment. Voulez-vous essayer un autre créneau ou un autre nombre de personnes ?";
+  return `Que souhaitez-vous réserver chez ${name} ?`;
+}
+
+async function composeActionClarification(input: {
+  apiKey: string;
+  message: string;
+  previous: string;
+  snippet: Turn[];
+  instructions: string;
+  business?: ApprovedEstablishment;
+  missingFields: string[];
+  unavailable?: boolean;
+  unavailableText?: string;
+  fetchImpl?: typeof fetch;
+}) {
+  const fallback = actionQuestionFallback(input);
+  if (input.unavailable) return fallback;
+  const history = input.snippet.slice(-6).map((turn) => `${turn.role === "client" ? "Client" : "NEXORA"} : ${turn.body.slice(0, 240)}`).join("\n");
+  const completion = await completeConversation({
+    apiKey: input.apiKey,
+    message: [
+      `Historique récent :\n${history}`,
+      `Dernière question de précision à poser : ${fallback}`,
+      `Message du client : ${input.message.slice(0, 300)}`,
+    ].filter(Boolean).join("\n\n"),
+    instructions: [
+      CONVERSATION_RULES,
+      "Réponds par une seule question naturelle et très courte (une phrase, moins de 20 mots).",
+      "Demande uniquement le premier renseignement manquant dans la question fournie. Ne demande pas à nouveau une information déjà donnée.",
+      "N'annonce jamais qu'une demande est enregistrée, envoyée, confirmée ou validée.",
+      "N'emploie aucun vocabulaire de programmation, de registre, de base de données ou de système.",
+      "Respecte le ton, la langue et le vocabulaire des consignes opérateur ci-dessous, sans modifier le sens de la question.",
+      input.instructions.trim() || "Ton professionnel, chaleureux et concis.",
+      `Établissement autorisé : ${input.business?.name ?? "à préciser par le client"}.`,
+    ].join("\n"),
+    ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+  });
+  const reply = completion.text.trim().replace(/^['"“”]+|['"“”]+$/g, "");
+  if (completion.error || !completion.configured || !reply.includes("?") || reply.length > 180
+      || /aucun établissement approuvé|registre|base de données|api|erreur|enregistrée|transmise|confirmée|validée/i.test(reply)) {
+    return fallback;
+  }
+  return reply;
 }
 
 function listEstablishments(found: ApprovedEstablishment[]) {
@@ -67,6 +185,7 @@ async function composeReply(input: {
   const instructions = [
     CONVERSATION_RULES,
     "Tu réponds sur WhatsApp en français, clairement et brièvement (1 à 5 phrases) sauf si l'opérateur demande plus de détail.",
+    "Si le client envoie un message court, réponds en une phrase courte, sans ajouter une longue explication ni répéter tout l’historique.",
     "Suis les instructions opérateur ci-dessous quand elles sont compatibles avec les règles NEXORA et les faits vérifiés.",
     "Ne répète pas mot pour mot ton dernier message si le client vient d'apporter une précision.",
     "Si le client a déjà indiqué un type de lieu ou un quartier, propose des établissements ou des détails — ne redemande pas la même chose.",
@@ -101,11 +220,11 @@ export async function groundedLiveReply(input: {
   actionUnavailableMessage?: string;
   fetchImpl?: typeof fetch;
 }) {
-  const normalizeMsg = (value: string) => normalize(value);
-  const current = normalizeMsg(input.message);
-  const named = input.catalog.filter((row) => row.name.length > 2 && current.includes(normalizeMsg(row.name)));
-  const catalog = named.length ? named : input.catalog;
   const snippet = Array.isArray(input.snippet) ? input.snippet : [];
+  const currentMatches = findBusinessMentions(input.message, input.catalog);
+  const catalogForClassifier = currentMatches.length ? currentMatches : input.catalog;
+  const suggestions = suggestedBusinesses(snippet, input.catalog);
+  const actionFollowUp = isActionFollowUp(snippet, input.message);
   const classify = await completeConversation({
     apiKey: input.apiKey,
     message: JSON.stringify({
@@ -119,8 +238,8 @@ export async function groundedLiveReply(input: {
       "Utilise seulement les établissements approuvés listés. Ne devine pas une correspondance quartier/type.",
       "Classe en action toute intention de déposer une réservation, une commande ou un rendez-vous, même si des informations manquent. Une simple question sur le fonctionnement, le prix ou la disponibilité n'est pas une action.",
       "details si le client demande prix/menu/prestation pour un établissement identifié ; discover si recherche large ; clarify seulement s'il manque une info indispensable.",
-      "greeting seulement pour une salutation sans demande ; si previous ou snippet montrent un échange en cours, préfère discover, details ou clarify.",
-      JSON.stringify(catalog.map(({ id, name, category, city, commune }) => ({ id, name, category, city, commune }))),
+      "greeting seulement pour une salutation sans demande. Une salutation seule reçoit une salutation courte, même si un ancien échange existe.",
+      JSON.stringify(catalogForClassifier.map(({ id, name, category, city, commune }) => ({ id, name, category, city, commune }))),
     ].join("\n"),
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
   });
@@ -130,14 +249,18 @@ export async function groundedLiveReply(input: {
     choice = JSON.parse(classify.text.replace(/^```(?:json)?\s*|\s*```$/gi, "")) ?? {};
   } catch { /* clarification below */ }
   let intent = typeof choice.intent === "string" ? choice.intent : "clarify";
-  if (isActionRequest(input.message) || isActionFollowUp(snippet, input.message)) intent = "action";
+  if (isActionRequest(input.message) || actionFollowUp) intent = "action";
   const ids = new Set(Array.isArray(choice.ids) ? choice.ids.slice(0, 4) : []);
-  const found = catalog.filter((row) => ids.has(row.id));
+  const classifiedBusinesses = input.catalog.filter((row) => ids.has(row.id));
+  const found = currentMatches.length === 1
+    ? currentMatches
+    : intent === "action" && suggestions.length === 1
+      ? suggestions
+      : classifiedBusinesses;
   let action: ChannelActionPlan | null = null;
   let actionUsage: { input_tokens: number; output_tokens: number } | null = null;
-  if (intent === "greeting" && (input.previous.trim() || snippet.length > 0 || !isBriefGreeting(input.message))) {
-    intent = found.length ? "discover" : current.length > 12 ? "clarify" : "discover";
-  }
+  let clarification: { business?: ApprovedEstablishment; missingFields: string[]; unavailable?: boolean; unavailableText?: string } | null = null;
+  if (isBriefGreeting(input.message) && !isActionRequest(input.message)) intent = "greeting";
 
   let facts: string = policy.none;
   if (intent === "discover") facts = listEstablishments(found) || policy.none;
@@ -146,9 +269,15 @@ export async function groundedLiveReply(input: {
     facts = `${policy.availability}${found.length ? `\n\n${listEstablishments(found)}` : ""}`;
   } else if (intent === "action") {
     if (input.allowActions === false) {
-      facts = input.actionUnavailableMessage ?? "L’enregistrement des commandes et réservations sur ce canal est désactivé. Le client peut contacter directement l’établissement depuis sa fiche NEXORA.";
+      facts = input.actionUnavailableMessage ?? "Je ne peux pas prendre cette demande ici. Vous pouvez contacter l’établissement depuis sa fiche NEXORA.";
+      clarification = {
+        missingFields: [],
+        unavailable: true,
+        ...(input.actionUnavailableMessage ? { unavailableText: input.actionUnavailableMessage } : {}),
+      };
     } else if (found.length !== 1 || !found[0]) {
-      facts = "Pour transmettre la demande, indiquez le nom exact de l’établissement. Les demandes sont enregistrées uniquement auprès d’une fiche active et approuvée.";
+      facts = "Quel établissement souhaitez-vous réserver ?";
+      clarification = { missingFields: ["business"] };
     } else {
       const business = found[0];
       const rpc = rpcForCategory[business.category];
@@ -168,7 +297,13 @@ export async function groundedLiveReply(input: {
       });
       action = plan.action;
       actionUsage = plan.usage;
-      facts = plan.question ?? policy.action;
+      facts = plan.question ?? "";
+      if (!action) {
+        clarification = {
+          business,
+          missingFields: plan.missingFields.length ? plan.missingFields : ["intent"],
+        };
+      }
     }
   } else if (intent === "details" && found.length === 1 && found[0]) {
     const row = found[0];
@@ -191,10 +326,7 @@ export async function groundedLiveReply(input: {
   ].join("\n\n");
   } else if (intent === "greeting") {
     facts = [
-      "Salutation d'accueil pour un nouveau contact ou une reprise après silence.",
-      catalog.length
-        ? `Établissements actifs (exemples) :\n${listEstablishments(catalog.slice(0, 3))}`
-        : policy.none,
+      "Réponds simplement à la salutation, sans reprendre un ancien sujet ni inventer une demande.",
     ].join("\n\n");
   }
 
@@ -211,9 +343,21 @@ export async function groundedLiveReply(input: {
 
   // Do not let free-form generation turn an incomplete or failed plan into a false booking confirmation.
   if (intent === "action") {
+    const text = await composeActionClarification({
+      apiKey: input.apiKey,
+      message: input.message,
+      previous: input.previous,
+      snippet,
+      instructions: input.instructions,
+      ...(clarification?.business ? { business: clarification.business } : {}),
+      missingFields: clarification?.missingFields ?? ["intent"],
+      ...(clarification?.unavailable ? { unavailable: true } : {}),
+      ...(clarification?.unavailableText ? { unavailableText: clarification.unavailableText } : {}),
+      ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+    });
     return {
       configured: true,
-      text: facts.slice(0, 900),
+      text,
       model: classify.model,
       error: null,
       usage: mergeUsage(classify.usage, actionUsage),

@@ -71,8 +71,12 @@ function MediaPage() {
     if (files.length > 6) { toast.error("Ajoutez six fichiers maximum par envoi."); return; }
     const formElement = event.currentTarget;
     setSaving(true);
+    let savedCount = 0;
     try {
-      for (const file of files) await uploadBusinessMedia(businessId, file, caption || file.name);
+      for (const file of files) {
+        await uploadBusinessMedia(businessId, file, caption || file.name);
+        savedCount++;
+      }
       setFiles([]);
       setCaption("");
       formElement.reset();
@@ -83,7 +87,8 @@ function MediaPage() {
         await reload();
       }
     } catch (caught) {
-      toast.error(caught instanceof Error ? caught.message : "Envoi impossible.");
+      const reason = caught instanceof Error ? caught.message : "Envoi impossible.";
+      toast.error(savedCount ? `${savedCount} média${savedCount > 1 ? "s" : ""} enregistré${savedCount > 1 ? "s" : ""}. Le reste n’a pas été ajouté : ${reason}` : reason);
       await reload().catch(() => {});
     } finally {
       setSaving(false);
