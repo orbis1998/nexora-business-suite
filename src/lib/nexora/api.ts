@@ -28,6 +28,17 @@ export type PublicEstablishment = {
   country: string;
 };
 
+export type BusinessMedia = {
+  id: string;
+  business_id: string;
+  object_path: string;
+  media_type: "image" | "video";
+  alt_text: string;
+  position: number;
+  is_cover: boolean;
+  signed_url: string;
+};
+
 type Relation<T> = T | T[] | null;
 
 function one<T>(value: Relation<T>): T | null {
@@ -153,15 +164,24 @@ export async function fetchPublicPlace(id: string) {
       .eq("active", true)
       .eq("status", "approved")
       .maybeSingle(),
-  ) as { id: string; name: string; category: string; tagline: string; business_locations: Relation<{ address: string; commune: string; city: string; country: string }> } | null;
+  ) as {
+    id: string;
+    name: string;
+    category: string;
+    tagline: string;
+    business_locations: Relation<{ address: string; commune: string; city: string; country: string }>;
+  } | null;
   if (!row) return null;
   const location = one(row.business_locations);
-  const [menu, rooms, listings, services] = await Promise.all([
+  const [menu, rooms, listings, services, mediaRows, phone] = await Promise.all([
     fetchRpc<{ id: string; name: string; category: string; price_cents: number }[] | null>("get_public_menu", { p_business_id: id }),
     fetchRpc<{ id: string; name: string; nightly_cents: number; amenities: string }[] | null>("get_public_room_types", { p_business_id: id }),
     fetchRpc<{ id: string; name: string; nightly_cents: number; weekly_cents: number; capacity: number }[] | null>("get_public_listings", { p_business_id: id }),
     fetchRpc<{ id: string; name: string; duration_minutes: number; price_cents: number }[] | null>("get_public_services", { p_business_id: id }),
+    rows(supabase.from("business_media").select("id, business_id, object_path, media_type, alt_text, position, is_cover").eq("business_id", id).order("position").order("created_at")),
+    fetchRpc<string | null>("get_public_business_phone", { p_business_id: id }),
   ]);
+  const media = await signBusinessMedia(mediaRows as Omit<BusinessMedia, "signed_url">[]);
   return {
     id: row.id,
     name: row.name,
@@ -171,11 +191,71 @@ export async function fetchPublicPlace(id: string) {
     commune: location?.commune ?? "",
     city: location?.city ?? "",
     country: location?.country ?? "",
+    phone: phone ?? "",
     menu: menu ?? [],
     rooms: rooms ?? [],
     listings: listings ?? [],
     services: services ?? [],
+    media,
   };
+}
+
+async function signBusinessMedia(rows: Omit<BusinessMedia, "signed_url">[]): Promise<BusinessMedia[]> {
+  if (rows.length === 0) return [];
+  const result = unwrap(await client().storage.from("business-media").createSignedUrls(rows.map((row) => row.object_path), 3600));
+  const byPath = new Map((result ?? []).flatMap((item) => item.signedUrl ? [[item.path, item.signedUrl] as const] : []));
+  return rows.flatMap((row) => {
+    const url = byPath.get(row.object_path);
+    return url ? [{ ...row, signed_url: url }] : [];
+  });
+}
+
+export async function fetchBusinessMedia(businessId: string) {
+  const media = await rows(
+    client().from("business_media")
+      .select("id, business_id, object_path, media_type, alt_text, position, is_cover")
+      .eq("business_id", businessId)
+      .order("position")
+      .order("created_at"),
+  );
+  return signBusinessMedia(media as Omit<BusinessMedia, "signed_url">[]);
+}
+
+export async function uploadBusinessMedia(businessId: string, file: File, altText: string) {
+  if (!/^image\/(jpeg|png|webp|avif)$|^video\/(mp4|webm)$/.test(file.type)) {
+    throw new Error("Format non accepté. Utilisez JPG, PNG, WebP, AVIF, MP4 ou WebM.");
+  }
+  if (file.size > 20 * 1024 * 1024) throw new Error("Chaque fichier doit faire 20 Mo maximum.");
+  const extension = file.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "") || (file.type.startsWith("video/") ? "mp4" : "jpg");
+  const path = `${businessId}/${crypto.randomUUID()}.${extension}`;
+  const storage = client().storage.from("business-media");
+  const uploaded = await storage.upload(path, file, { contentType: file.type, cacheControl: "3600", upsert: false });
+  if (uploaded.error) throw new Error(uploaded.error.message);
+  const inserted = await client().from("business_media").insert({
+    business_id: businessId,
+    object_path: path,
+    media_type: file.type.startsWith("video/") ? "video" : "image",
+    alt_text: altText.trim() || file.name.slice(0, 240),
+  });
+  if (inserted.error) {
+    await storage.remove([path]);
+    throw new Error(inserted.error.message);
+  }
+}
+
+export async function updateBusinessMedia(mediaId: string, values: { alt_text?: string; position?: number }) {
+  unwrap(await client().from("business_media").update(values).eq("id", mediaId));
+}
+
+export async function setBusinessMediaCover(businessId: string, mediaId: string) {
+  await callRpc("set_business_media_cover", { p_business_id: businessId, p_media_id: mediaId });
+}
+
+export async function removeBusinessMedia(media: Pick<BusinessMedia, "id" | "object_path">) {
+  const storage = client().storage.from("business-media");
+  const removed = await storage.remove([media.object_path]);
+  if (removed.error) throw new Error(removed.error.message);
+  unwrap(await client().from("business_media").delete().eq("id", media.id));
 }
 
 export async function searchApproved(query: string, category: string) {

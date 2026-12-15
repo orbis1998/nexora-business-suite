@@ -54,14 +54,14 @@ export function conversationApiKey(env: { [key: string]: string | undefined }): 
   return shared || undefined;
 }
 
-export function conversationRequest(message: string, instructions: string) {
+export function conversationRequest(message: string, instructions: string, responseFormat: "text" | "json_object" = "text") {
   return {
     model: CONVERSATION_MODEL,
     service_tier: "default",
     instructions,
     input: message,
     text: {
-      format: { type: "text" },
+      format: { type: responseFormat },
       verbosity: "medium",
     },
     reasoning: {
@@ -139,6 +139,7 @@ export async function completeConversation(input: {
   apiKey: string | undefined;
   message: string;
   instructions: string;
+  responseFormat?: "text" | "json_object";
   fetchImpl?: FetchImpl;
 }): Promise<ConversationCompletion> {
   const apiKey = input.apiKey?.trim();
@@ -150,7 +151,7 @@ export async function completeConversation(input: {
     return { configured: true, text: "", model: CONVERSATION_MODEL, error: "Message vide", usage: null };
   }
   const fetchImpl = input.fetchImpl ?? fetch;
-  const requested = conversationRequest(message, input.instructions);
+  const requested = conversationRequest(message, input.instructions, input.responseFormat);
   try {
     let response = await postResponses(fetchImpl, apiKey, requested);
     let raw = await response.text();
@@ -262,7 +263,7 @@ export async function answerEstablishmentSearch(input: {
     apiKey: input.apiKey,
     message: needle,
     instructions: `${SEARCH_RULES}\nLocalisation demandée : ${place || "non précisée"}\nÉtablissements approuvés :\n${JSON.stringify(catalog)}`,
-    fetchImpl: input.fetchImpl,
+    ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
   });
   const rows = located.length > 0 ? located : mentioned(catalog, reply.text);
   const text = rows.length ? (reply.error ? catalogText(rows) : reply.text || catalogText(rows)) : NO_CATALOG_MATCH;

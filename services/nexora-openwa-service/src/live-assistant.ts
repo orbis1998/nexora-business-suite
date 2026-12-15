@@ -1,4 +1,6 @@
 import { isRailway } from "../../../packages/nexora-protocol/src/health.ts";
+import { createHash } from "node:crypto";
+import { assertAllowedTool, type ChannelActionPlan } from "../../../packages/nexora-protocol/src/tools.ts";
 import { engineLink } from "./engine-link.ts";
 import { countEvent, startHeartbeat } from "./diagnostics.ts";
 import { patchCallReadiness } from "./call-readiness.ts";
@@ -15,9 +17,9 @@ type TextClient = {
   onMessage(cb: (message: Incoming) => void): unknown | Promise<unknown>;
   onAnyMessage?(cb: (message: Incoming) => void): unknown | Promise<unknown>;
   onEvent?(cb: (event: { type?: string }) => void): { active: boolean };
-  sendText(chat: string, text: string): Promise<string>;
+  sendText(chat: string, text: string): Promise<string | boolean>;
   decryptMedia?(message: Incoming): Promise<string | Uint8Array | Buffer>;
-  sendPtt?(chat: string, file: string): Promise<string>;
+  sendPtt?(chat: string, file: string): Promise<string | boolean>;
   getConnectionState?: () => Promise<unknown>;
   onStateChanged?: (cb: (state: unknown) => void) => unknown;
 };
@@ -30,8 +32,9 @@ export type LiveContext = {
   conversation_snippet?: { role: string; body: string }[] | null;
   daily_limit: number | null;
   tokens_used: number;
+  actions_enabled?: boolean;
 };
-export type LiveReply = { configured: boolean; text: string; model: string | null; usage: { input_tokens: number; output_tokens: number } | null };
+export type LiveReply = { configured: boolean; text: string; model: string | null; usage: { input_tokens: number; output_tokens: number } | null; action?: ChannelActionPlan | null };
 export type VoiceNoteReply = LiveReply & { transcript?: string; audio?: string | null };
 export type LiveBackend = {
   context(conversation?: string, chat?: string): Promise<LiveContext | null>;
@@ -138,6 +141,35 @@ export async function attachLiveAssistant(
     }
   }
   const sql = <T>(fn: string, body: object) => request<T>(supabase, `/rest/v1/rpc/${fn}`, { apikey: key, Authorization: `Bearer ${key}` }, { p_session_id: sessionId, ...body }, 10_000);
+  async function executeAction(action: ChannelActionPlan, messageId: string, chat: string) {
+    assertAllowedTool(action.name);
+    if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(action.business_id)) throw new Error("action-invalid");
+    const idempotencyKey = createHash("sha256").update(`${sessionId}\n${chat}\n${messageId}`).digest("hex");
+    const response = await http(`${supabase}/rest/v1/rpc/${action.name}`, {
+      method: "POST",
+      headers: { apikey: key ?? "", Authorization: `Bearer ${key ?? ""}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        p_session_id: sessionId,
+        p_business_id: action.business_id,
+        p_idempotency_key: idempotencyKey,
+        ...action.params,
+      }),
+      signal: AbortSignal.timeout(10_000),
+      redirect: "error",
+    });
+    if (!response.ok) {
+      let reason = "save-failed";
+      try {
+        const payload = await response.json() as { message?: string };
+        if (/déjà réservé|disponibilité|table.*accueille/i.test(payload.message ?? "")) reason = "slot-unavailable";
+        else if (/pas disponible|introuvable|inactif|non autorisé/i.test(payload.message ?? "")) reason = "offer-unavailable";
+      } catch { /* keep a generic result for the customer */ }
+      throw new Error(reason);
+    }
+    const result = await response.json() as unknown;
+    if (typeof result !== "string" || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(result)) throw new Error("save-unconfirmed");
+    return result;
+  }
   async function ai<T>(path: string, body: object, timeout: number): Promise<T> {
     if (!engine || !token) throw new Error("Moteur non configuré");
     return request<T>(await engine(), path, { Authorization: `Bearer ${token}` }, body, timeout);
@@ -151,6 +183,7 @@ export async function attachLiveAssistant(
       instructions: ctx.instructions,
       previous: ctx.previous_reply ?? "",
       snippet: Array.isArray(ctx.conversation_snippet) ? ctx.conversation_snippet : [],
+      allow_actions: ctx.actions_enabled === true,
     }, 205_000),
     callSecret: () => ai("/whatsapp/call-secret", {}, 15_000),
     voiceNote: (audio, ctx) => ai("/whatsapp/voice-note", {
@@ -179,11 +212,11 @@ export async function attachLiveAssistant(
       + `notify=${incoming.isNotification === true} fromMe=${incoming.fromMe === true} self=${incoming.self === "in" || incoming.self === "out" ? incoming.self : "unset"} `
       + `mime=${mime.includes("audio") || mime.includes("ogg") || mime.includes("opus") ? "audio" : mime ? "other" : "none"}`,
     );
+    const outboundOnAny = Boolean(incoming.fromMe === true || incoming.self === "out" || id?.startsWith("true_"));
     if (incoming.fromMe || keyFromMe || incoming.self === "out" || id?.startsWith("true_")) return;
     const voiceHint = incoming.type === "ptt" || incoming.type === "audio"
       || (incoming.isMedia === true && (mime.includes("ogg") || mime.includes("opus") || mime.startsWith("audio/")));
   // onAnyMessage often omits fromMe on inbound PTT; only drop explicit outbound evidence.
-    const outboundOnAny = incoming.fromMe === true || incoming.self === "out" || id?.startsWith("true_");
     const inboundOnAny = incoming.fromMe === false || incoming.self === "in" || id?.startsWith("false_");
     if (source === "any" && !inboundOnAny) {
       if (voiceHint && !outboundOnAny) {
@@ -219,6 +252,7 @@ export async function attachLiveAssistant(
     console.info(`openwa:${voiceNote ? "voice-note" : "text"}-received source=${source}`);
     const pending = (queue.get(chat) ?? Promise.resolve()).then(async () => {
       let inboundBody = text;
+      let voiceTranscript = "";
       let reply: LiveReply | VoiceNoteReply | null = null;
       if (voiceNote) {
         if (!engineConfigured || !client.decryptMedia || !backend.voiceNote) {
@@ -247,13 +281,15 @@ export async function attachLiveAssistant(
         const noteCtx = await backend.context(undefined, chat);
         if (!canAnswer(noteCtx)) { console.info(`openwa:voice-note-paused ${assistantPauseReason(noteCtx)}`); return; }
         try {
-          reply = await backend.voiceNote(audio, noteCtx);
+          const voiceReply = await backend.voiceNote(audio, noteCtx);
+          reply = voiceReply;
+          voiceTranscript = voiceReply.transcript ?? "";
         } catch (error) {
           console.warn(`openwa:voice-note-engine-failed ${safeStage(error)}`);
           try { await client.sendText(chat, "J’ai reçu votre note vocale, mais je n’ai pas pu la traiter. Écrivez-moi en texte."); } catch { /* ignore */ }
           return;
         }
-        inboundBody = (reply.transcript || "").trim().slice(0, 4000) || "[note vocale]";
+        inboundBody = voiceTranscript.trim().slice(0, 4000) || "[note vocale]";
       }
       const conversation = await sql<string | null>("central_receive_text", { p_chat: chat, p_message_id: id, p_body: inboundBody });
       if (!conversation) { console.info("openwa:text-already-seen-or-session-ineligible"); return; }
@@ -261,6 +297,34 @@ export async function attachLiveAssistant(
       const ctx = await backend.context(conversation);
       if (!canAnswer(ctx)) { console.info(`openwa:text-paused ${assistantPauseReason(ctx)}`); return; }
       if (!voiceNote) reply = await backend.reply(text, ctx);
+      if (reply?.action && !voiceNote) {
+        const action = reply.action;
+        const latestActionContext = await backend.context(conversation);
+        if (!canAnswer(latestActionContext)) { console.info(`openwa:text-paused-before-action ${assistantPauseReason(latestActionContext)}`); return; }
+        try {
+          const createdId = await executeAction(action, id, chat);
+          const reference = createdId.replace(/-/g, "").slice(0, 8).toUpperCase();
+          const isOrder = action.name === "create_food_order_channel";
+          reply = {
+            ...reply,
+            action: null,
+            text: isOrder
+              ? `Votre commande est enregistrée auprès de l’établissement. Référence NEX-${reference}. Le règlement n’est pas confirmé par ce message.`
+              : `Votre demande est enregistrée et transmise à l’établissement. Référence NEX-${reference}. Elle reste en attente de confirmation.`,
+          };
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "";
+          reply = {
+            ...reply,
+            action: null,
+            text: reason === "slot-unavailable"
+              ? "Ce créneau n’est plus disponible. Indiquez un autre jour ou une autre heure et je vérifierai à nouveau."
+              : reason === "offer-unavailable"
+                ? "Cette offre n’est plus disponible dans la fiche de l’établissement. Choisissez une offre publiée et je reprendrai votre demande."
+                : "Je n’ai pas pu confirmer l’enregistrement de votre demande. Réessayez dans un instant ou contactez directement l’établissement.",
+          };
+        }
+      }
       if (!reply?.configured || !reply.text?.trim()) { console.warn("openwa:text-empty-reply"); return; }
       let sentId: string | null = null;
       try {
@@ -306,7 +370,8 @@ export async function attachLiveAssistant(
   const messageHandle = await Promise.resolve(client.onMessage((incoming) => receive(incoming, "message")));
   let anyHandle: { active?: boolean } | undefined;
   try {
-    anyHandle = await Promise.resolve(client.onAnyMessage?.((incoming) => receive(incoming, "any")));
+    const anyResult = await Promise.resolve(client.onAnyMessage?.((incoming) => receive(incoming, "any")));
+    anyHandle = anyResult && typeof anyResult === "object" ? anyResult as { active?: boolean } : undefined;
   } catch { console.warn("openwa:any-listener-unavailable"); }
   const messageActive = messageHandle && typeof messageHandle === "object" && "active" in messageHandle
     ? messageHandle.active !== false : true;

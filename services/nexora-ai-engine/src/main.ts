@@ -156,6 +156,7 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
       instructions: typeof body["instructions"] === "string" ? body["instructions"] : "",
       snippet: readSnippet(body["snippet"]),
       catalog,
+      allowActions: body["allow_actions"] === true,
       async loadDetails(rpc, id) {
         stage = "offers";
         if (!env.supabaseUrl || !env.anonKey) throw new Error("Registre indisponible");
@@ -171,7 +172,7 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
     });
     console.info(`engine:whatsapp-text ${reply.error ? "provider-failed" : "ready"}`);
     if (reply.error) console.warn(`engine:whatsapp-text provider-error model=${reply.model} ${reply.error.replace(/\s+/g, " ").slice(0, 300)}`);
-    writeJson(res, reply.error ? 502 : 200, { configured: reply.configured, text: reply.text, model: reply.model, usage: reply.usage });
+    writeJson(res, reply.error ? 502 : 200, { configured: reply.configured, text: reply.text, model: reply.model, usage: reply.usage, action: reply.action ?? null });
   } catch {
     console.warn(`engine:whatsapp-text ${stage}-failed`);
     writeJson(res, 502, { error: "Réponse NEXORA indisponible" });
@@ -210,6 +211,8 @@ async function voiceNote(req: IncomingMessage, res: ServerResponse) {
       instructions: typeof body["instructions"] === "string" ? body["instructions"] : "",
       snippet: readSnippet(body["snippet"]),
       catalog: await loadCatalog(transcript),
+      allowActions: false,
+      actionUnavailableMessage: "Pour enregistrer cette demande de réservation ou de commande, envoyez les détails dans un message écrit.",
       async loadDetails(rpc, id) {
         if (!env.supabaseUrl || !env.anonKey) throw new Error("Registre indisponible");
         const response = await fetch(`${env.supabaseUrl.replace(/\/$/, "")}/rest/v1/rpc/${rpc}`, {

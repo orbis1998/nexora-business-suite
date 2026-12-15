@@ -11,3 +11,10 @@ export function nexoraWhatsappUrl(intent: WhatsappIntent) {
   if (!/^[0-9]{8,15}$/.test(digits)) return null;
   return `https://wa.me/${digits}?text=${encodeURIComponent(messages[intent])}`;
 }
+
+export function establishmentWhatsappUrl(phone: string, establishmentName: string) {
+  const digits = phone.replace(/\D/g, "");
+  if (!/^[0-9]{8,15}$/.test(digits)) return null;
+  const message = `Bonjour ${establishmentName}, je vous contacte depuis NEXORA.`;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
+}

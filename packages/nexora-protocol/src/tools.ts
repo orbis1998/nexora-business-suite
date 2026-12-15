@@ -16,6 +16,13 @@ export const CHANNEL_WRITES = [
   "create_appointment_channel",
 ] as const;
 
+export type ChannelActionPlan =
+  | { name: "create_table_reservation_channel"; business_id: string; params: { p_table_id: string; p_customer_name: string; p_reserved_on: string; p_reserved_at: string; p_guests: number } }
+  | { name: "create_food_order_channel"; business_id: string; params: { p_customer_name: string; p_mode: "delivery" | "pickup" | "dine_in"; p_items: { menu_item_id: string; quantity: number }[] } }
+  | { name: "create_hotel_stay_channel"; business_id: string; params: { p_room_type_id: string; p_customer_name: string; p_arrival: string; p_departure: string } }
+  | { name: "create_listing_stay_channel"; business_id: string; params: { p_listing_id: string; p_customer_name: string; p_arrival: string; p_departure: string } }
+  | { name: "create_appointment_channel"; business_id: string; params: { p_service_id: string; p_staff_id: string; p_customer_name: string; p_on: string; p_at: string } };
+
 /** Names the assistant may ask for. Each write points at an existing SQL function. Null means no separate SQL function exists. */
 export const BUSINESS_TOOLS = [
   { name: "search_businesses", rpc: "search_approved_businesses", category: null, writes: false },

@@ -1,0 +1,4 @@
+Upstream skill: https://github.com/anthropics/skills/tree/main/skills/frontend-design
+Upstream SKILL.md: https://raw.githubusercontent.com/anthropics/skills/main/skills/frontend-design/SKILL.md
+Upstream license: Apache License 2.0, from the upstream skill's LICENSE.txt
+This local skill is adapted for NEXORA. Changes: added application data integrity rules, accessibility and mobile review guidance, and project-specific wording.

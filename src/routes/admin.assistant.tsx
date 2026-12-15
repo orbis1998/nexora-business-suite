@@ -12,6 +12,7 @@ export const Route = createFileRoute("/admin/assistant")({ component: AssistantP
 
 type Settings = {
   enabled: boolean;
+  actions_enabled: boolean;
   instructions: string;
   tone: string;
   languages: string;
@@ -62,6 +63,7 @@ function AssistantPage() {
         p_model: CONVERSATION_MODEL,
         p_daily_token_limit: settings.daily_token_limit,
       });
+      await fetchRpc("admin_set_ai_actions_enabled", { p_enabled: settings.actions_enabled });
       toast.success("Instructions enregistrées");
       await load();
     } catch (caught) {
@@ -82,6 +84,8 @@ function AssistantPage() {
         <form className="grid gap-4" onSubmit={(event) => void save(event)}>
           <Panel className="grid gap-3">
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.enabled} onChange={(event) => setSettings({ ...settings, enabled: event.target.checked })} /> Autoriser les réponses automatiques sur le WhatsApp central</label>
+            <label className="flex items-start gap-2 text-sm"><input className="mt-0.5" type="checkbox" checked={settings.actions_enabled} onChange={(event) => setSettings({ ...settings, actions_enabled: event.target.checked })} /> <span>Autoriser l’IA à enregistrer les commandes et demandes de réservation complètes</span></label>
+            <p className="text-sm text-muted-foreground">Chaque écriture est vérifiée par NEXORA : seules les offres publiées sont proposées, les disponibilités sont contrôlées en base et les demandes restent en attente de confirmation de l’établissement.</p>
             <p className="text-sm text-muted-foreground">La session OpenWA doit être connectée. Les appels nécessitent que le compte et la licence autorisent l’audio.</p>
             <label className="grid gap-1 text-sm">Instructions
               <textarea className={fieldClass} rows={6} value={settings.instructions} onChange={(event) => setSettings({ ...settings, instructions: event.target.value })} />

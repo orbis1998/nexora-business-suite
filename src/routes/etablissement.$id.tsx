@@ -1,12 +1,13 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { ArrowLeft, ArrowRight, ArrowUpRight } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { RegistrySearch } from "@/components/nexora/registry-search";
 import { SiteFooter, SiteHeader } from "@/components/nexora/site";
 import { Button } from "@/components/ui/button";
 import { fetchPublicPlace } from "@/lib/nexora/api";
 import { categoryLabels, formatMoney } from "@/lib/nexora/labels";
 import type { Category } from "@/lib/nexora/types";
-import { nexoraWhatsappUrl } from "@/lib/nexora/whatsapp";
+import { establishmentWhatsappUrl, nexoraWhatsappUrl } from "@/lib/nexora/whatsapp";
 
 export const Route = createFileRoute("/etablissement/$id")({
   head: () => ({ meta: [{ title: "Établissement — NEXORA" }] }),
@@ -57,9 +58,10 @@ function PublicPlace() {
             <h1 className="mt-3 font-display text-4xl md:text-5xl">{place.name}</h1>
             <p className="mt-4 text-lg leading-relaxed">{place.tagline || "Présentation non publiée."}</p>
             <p className="mt-3 text-sm text-muted-foreground">{where || "Localisation non renseignée."}</p>
+            <MediaCarousel media={place.media} />
             <Catalog place={place} />
             <p className="mt-10 text-sm leading-relaxed text-muted-foreground">Les tarifs affichés sont ceux publiés par l'établissement. Une demande n'est pas une réservation confirmée : l'établissement la traite depuis son espace.</p>
-            <PlaceAssistant />
+            <PlaceAssistant phone={place.phone} name={place.name} />
           </article>
         ) : null}
         <section className="mt-16">
@@ -75,10 +77,73 @@ function PublicPlace() {
   );
 }
 
-function PlaceAssistant() {
-  const href = nexoraWhatsappUrl("client");
-  if (!href) return <Button asChild className="mt-6"><Link to="/" hash="decouvrir">Explorer les établissements</Link></Button>;
-  return <Button asChild className="mt-6"><a href={href} target="_blank" rel="noreferrer">Discuter avec NEXORA sur WhatsApp</a></Button>;
+function PlaceAssistant({ phone, name }: { phone: string; name: string }) {
+  const businessHref = establishmentWhatsappUrl(phone, name);
+  const assistantHref = nexoraWhatsappUrl("client");
+  return (
+    <div className="mt-8 flex flex-wrap items-center gap-3">
+      {businessHref ? (
+        <Button asChild><a href={businessHref} target="_blank" rel="noreferrer">Écrire à l’établissement sur WhatsApp <ArrowUpRight className="h-4 w-4" /></a></Button>
+      ) : null}
+      {assistantHref ? (
+        <Button asChild variant="outline"><a href={assistantHref} target="_blank" rel="noreferrer">Demander à NEXORA</a></Button>
+      ) : null}
+      {!businessHref && !assistantHref ? (
+        <Button asChild variant="outline"><Link to="/" hash="decouvrir">Explorer les établissements</Link></Button>
+      ) : null}
+    </div>
+  );
+}
+
+function MediaCarousel({ media }: { media: Place["media"] }) {
+  const track = useRef<HTMLDivElement>(null);
+  const [index, setIndex] = useState(0);
+  if (!media.length) return null;
+
+  function move(direction: -1 | 1) {
+    const element = track.current;
+    if (!element) return;
+    const next = Math.min(media.length - 1, Math.max(0, index + direction));
+    element.scrollTo({ left: next * element.clientWidth, behavior: "smooth" });
+    setIndex(next);
+  }
+
+  return (
+    <section className="mt-8 overflow-hidden rounded-[1.75rem] border border-border bg-card shadow-card" aria-label="Photos et vidéos de l’établissement">
+      <div
+        ref={track}
+        className="flex snap-x snap-mandatory overflow-x-auto scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          setIndex(Math.round(element.scrollLeft / Math.max(element.clientWidth, 1)));
+        }}
+      >
+        {media.map((item) => (
+          <figure key={item.id} className="relative min-w-full snap-center bg-secondary/40">
+            {item.media_type === "video" ? (
+              <video src={item.signed_url} controls playsInline preload="metadata" className="aspect-[16/10] w-full object-cover" aria-label={item.alt_text || `Vidéo de ${nameForAlt(item)}`} />
+            ) : (
+              <img src={item.signed_url} alt={item.alt_text || "Photo de l’établissement"} className="aspect-[16/10] w-full object-cover" />
+            )}
+            {item.alt_text ? <figcaption className="px-4 py-3 text-sm text-muted-foreground">{item.alt_text}</figcaption> : null}
+          </figure>
+        ))}
+      </div>
+      {media.length > 1 ? (
+        <div className="flex items-center justify-between border-t border-border/70 px-4 py-3">
+          <p className="text-xs tabular-nums text-muted-foreground">{String(index + 1).padStart(2, "0")} / {String(media.length).padStart(2, "0")}</p>
+          <div className="flex gap-2">
+            <button type="button" aria-label="Média précédent" disabled={index === 0} onClick={() => move(-1)} className="grid h-9 w-9 place-items-center rounded-lg border border-border transition hover:bg-secondary disabled:opacity-40"><ArrowLeft className="h-4 w-4" /></button>
+            <button type="button" aria-label="Média suivant" disabled={index >= media.length - 1} onClick={() => move(1)} className="grid h-9 w-9 place-items-center rounded-lg border border-border transition hover:bg-secondary disabled:opacity-40"><ArrowRight className="h-4 w-4" /></button>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function nameForAlt(item: Place["media"][number]) {
+  return item.alt_text || "l’établissement";
 }
 
 function Catalog({ place }: { place: Place }) {

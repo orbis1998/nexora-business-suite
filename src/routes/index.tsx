@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowRight } from "lucide-react";
-import { type ReactNode } from "react";
+import { ArrowRight, Check, MessageCircle } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AccountCta, SiteFooter, SiteHeader } from "@/components/nexora/site";
 import { Reveal } from "@/components/nexora/reveal";
 import { Button } from "@/components/ui/button";
@@ -27,11 +27,22 @@ export const Route = createFileRoute("/")({
   component: Home,
 });
 
-const waScreens = [
-  { src: "/wa/chat-1.png", alt: "Conversation WhatsApp avec NEXORA : recherche d'un restaurant à Gombe pour deux, cuisine africaine." },
-  { src: "/wa/chat-2.png", alt: "Suite de la conversation : NEXORA propose une table de cuisine africaine et une table pour deux, à Gombe." },
-  { src: "/wa/chat-3.png", alt: "Suite de la conversation : demande de table samedi soir pour deux, transmise et en attente de l'établissement." },
-  { src: "/wa/chat-4.png", alt: "Suite de la conversation : commande transmise, puis paiement USSD encore non confirmé." },
+const conversationSteps = [
+  {
+    title: "Décrire son besoin",
+    src: "/wa/nexora-conversation-1.webp",
+    alt: "Téléphone présentant les premiers messages entre un client et NEXORA à propos d’un restaurant à Gombe.",
+  },
+  {
+    title: "Consulter les informations",
+    src: "/wa/nexora-conversation-2.webp",
+    alt: "Téléphone présentant une conversation sur la consultation des tarifs, de la fiche et des horaires publiés.",
+  },
+  {
+    title: "Envoyer une demande",
+    src: "/wa/nexora-conversation-3.webp",
+    alt: "Téléphone présentant une demande de réservation transmise à l’établissement et en attente de confirmation.",
+  },
 ] as const;
 
 const reassurances = [
@@ -128,30 +139,30 @@ const plans = [
     id: "offre-starter",
     name: "Starter",
     hook: "Votre présence sur NEXORA.",
-    text: "Faites découvrir votre établissement grâce à une fiche professionnelle dans le registre NEXORA.",
-    points: ["Une fiche établissement.", "Présentation de votre activité.", "Informations et coordonnées.", "Visibilité dans le registre public après approbation.", "Présence dans les recherches correspondantes."],
-    price: "Bientôt disponible.",
+    text: "Présentez votre établissement et rendez-le visible après validation de sa fiche.",
+    points: ["Une fiche établissement", "Présentation de votre activité", "Informations et coordonnées", "Visibilité après approbation", "Présence dans les recherches"],
+    price: "Tarif communiqué avant activation",
     cta: "Créer mon compte",
     featured: false,
   },
   {
     id: "offre-business",
     name: "Business",
-    hook: "Gérez votre activité au quotidien.",
-    text: "Disposez d'un espace de gestion pour organiser vos offres, suivre les demandes et travailler avec votre équipe.",
-    points: ["Tous les avantages Starter.", "Gestion des menus, chambres, logements ou prestations.", "Gestion des demandes et des réservations.", "Gestion des commandes selon votre activité.", "Suivi des conversations liées à votre établissement.", "Espace de gestion professionnel.", "Gestion des membres de l'équipe selon les permissions disponibles."],
-    price: "Bientôt disponible.",
-    cta: "Découvrir l'offre Business",
+    hook: "L'espace de gestion pour votre quotidien.",
+    text: "Organisez vos offres, suivez les demandes et travaillez avec votre équipe depuis un seul espace.",
+    points: ["Tous les avantages Starter", "Menus, chambres et prestations", "Réservations et demandes", "Commandes selon votre activité", "Conversations avec vos clients", "Espace professionnel", "Équipe et permissions"],
+    price: "Tarif communiqué avant activation",
+    cta: "Découvrir Business",
     featured: true,
   },
   {
     id: "offre-premium",
     name: "Premium",
     hook: "Plusieurs établissements. Une seule organisation.",
-    text: "Centralisez la gestion de plusieurs établissements depuis un seul compte professionnel.",
-    points: ["Tous les avantages Business.", "Plusieurs fiches établissement.", "Gestion centralisée des établissements.", "Organisation de l'accès aux différents espaces.", "Vision globale de l'activité des établissements."],
+    text: "Pilotez plusieurs établissements depuis un seul compte professionnel.",
+    points: ["Tous les avantages Business", "Plusieurs fiches établissement", "Gestion centralisée", "Accès organisé par établissement", "Vue d'ensemble de l'activité"],
     price: "Sur demande.",
-    cta: "Contacter l'équipe NEXORA",
+    cta: "Contacter NEXORA",
     featured: false,
   },
 ] as const;
@@ -202,7 +213,7 @@ function Home() {
           </div>
         </Reveal>
 
-        <Reveal id="fonctionnement" className="scroll-mt-24">
+        <Reveal id="fonctionnement" className="scroll-mt-24 bg-whatsapp-soft/25">
           <div className="mx-auto max-w-6xl px-5 py-14 md:py-20">
             <Eyebrow>Comment ça marche ?</Eyebrow>
             <h2 className="mt-3 max-w-2xl font-display text-3xl md:text-4xl">Une expérience simple. Un parcours maîtrisé.</h2>
@@ -219,15 +230,18 @@ function Home() {
           </div>
         </Reveal>
 
-        <Reveal id="demonstration" className="scroll-mt-24">
-          <div id="decouvrir" className="relative mx-auto max-w-6xl scroll-mt-24 px-5 py-14 md:py-20">
-            <Eyebrow>Découvrez l'expérience NEXORA</Eyebrow>
-            <h2 className="mt-3 max-w-2xl font-display text-3xl md:text-4xl">Un besoin. Une conversation. Une demande structurée.</h2>
-            <PhoneFlow />
-            <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-              <WaCta intent="demo" className="w-full sm:w-auto" fallback={{ label: "Explorer les établissements", to: "/", hash: "decouvrir" }}>Essayer sur WhatsApp</WaCta>
-              <Button asChild variant="outline" className="w-full sm:w-auto"><Link to="/" hash="fonctionnement">Comprendre le fonctionnement</Link></Button>
+        <Reveal id="demonstration" className="scroll-mt-24 bg-whatsapp-soft/35">
+          <div id="decouvrir" className="mx-auto grid max-w-7xl scroll-mt-24 gap-8 px-5 py-16 md:py-20 lg:grid-cols-[minmax(15rem,0.72fr)_minmax(0,1.28fr)] lg:items-center lg:gap-10">
+            <div className="max-w-xl">
+              <Eyebrow>Découvrez l'expérience NEXORA</Eyebrow>
+              <h2 className="mt-3 font-display text-3xl md:text-4xl">Un échange clair, du premier message à la demande.</h2>
+              <p className="mt-4 text-sm leading-relaxed text-muted-foreground">Parcourez le fil de conversation : l'assistant consulte les informations approuvées, puis transmet votre demande à l'établissement.</p>
+              <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+                <WaCta intent="demo" className="w-full sm:w-auto" fallback={{ label: "Explorer les établissements", to: "/", hash: "decouvrir" }}>Essayer sur WhatsApp</WaCta>
+                <Button asChild variant="outline" className="w-full sm:w-auto"><Link to="/" hash="fonctionnement">Comprendre le fonctionnement</Link></Button>
+              </div>
             </div>
+            <PhoneFlow />
           </div>
         </Reveal>
 
@@ -249,7 +263,7 @@ function Home() {
           </div>
         </Reveal>
 
-        <Reveal id="clients" className="scroll-mt-24">
+        <Reveal id="clients" className="scroll-mt-24 bg-whatsapp-soft/25">
           <div className="mx-auto max-w-6xl px-5 py-14 md:py-20">
             <Eyebrow>L'expérience client</Eyebrow>
             <h2 className="mt-3 max-w-2xl font-display text-3xl md:text-4xl">Moins de recherches. Plus de bonnes découvertes.</h2>
@@ -268,7 +282,7 @@ function Home() {
           </div>
         </Reveal>
 
-        <Reveal id="etablissements" className="scroll-mt-24">
+        <Reveal id="etablissements" className="scroll-mt-24 bg-whatsapp-soft/30">
           <div className="mx-auto max-w-6xl px-5 py-14 md:py-20">
             <Eyebrow>NEXORA Business</Eyebrow>
             <h2 className="mt-3 max-w-2xl font-display text-3xl md:text-4xl">Votre établissement mérite plus qu'une simple présence en ligne.</h2>
@@ -312,93 +326,150 @@ function Home() {
           </div>
         </Reveal>
 
-        <Reveal id="abonnement" className="scroll-mt-24">
-          <div className="mx-auto max-w-6xl px-5 py-14 md:py-20">
-            <Eyebrow>Des solutions adaptées à votre développement</Eyebrow>
-            <h2 className="mt-3 max-w-2xl font-display text-3xl md:text-4xl">Commencez avec votre établissement.</h2>
-            <p className="mt-4 max-w-xl text-sm leading-relaxed text-muted-foreground">Les tarifs seront communiqués avant l'activation. Créer un compte ne déclenche aucun paiement.</p>
-            <div className="mt-6 border-t border-border">
-              {plans.map((plan) => (
-                <article id={plan.id} key={plan.id} className="grid scroll-mt-24 gap-3 border-b border-border py-5 md:grid-cols-[7rem_1fr_auto] md:items-center md:gap-8">
-                  <p className="text-xs uppercase tracking-[0.16em] text-muted-foreground">{plan.name}</p>
-                  <div>
-                    <h3 className="font-display text-xl">{plan.hook}</h3>
-                    <p className="mt-1 text-sm text-muted-foreground">{plan.points.join(" ")}</p>
-                  </div>
-                  <div className="flex flex-col items-start gap-2 md:items-end">
-                    <p className="text-sm">{plan.price}</p>
-                    {plan.name === "Premium" ? (
-                      <WaCta intent="pro" variant="outline" className="w-full md:w-auto" fallback={{ label: "Créer mon compte", to: "/inscription" }}>{plan.cta}</WaCta>
-                    ) : (
-                      <AccountCta variant="outline" className="w-full md:w-auto">{plan.cta}</AccountCta>
-                    )}
-                  </div>
-                </article>
-              ))}
+        <Reveal id="abonnement" className="scroll-mt-24 bg-whatsapp-soft/30">
+          <div className="mx-auto max-w-7xl px-5 py-14 md:py-16">
+            <div className="max-w-3xl">
+              <Eyebrow>Abonnements professionnels</Eyebrow>
+              <h2 className="mt-3 max-w-2xl font-display text-3xl text-balance md:text-4xl">Une formule claire pour chaque étape de votre activité.</h2>
+              <p className="mt-4 max-w-2xl text-sm leading-relaxed text-muted-foreground">Choisissez les outils dont votre établissement a besoin. Les tarifs sont communiqués avant activation ; créer un compte ne déclenche aucun paiement.</p>
             </div>
-            <p className="mt-6 text-sm text-muted-foreground">
+            <div className="mt-7 grid gap-4 md:grid-cols-3 lg:gap-5">
+              {plans.map((plan) => <PlanCard key={plan.id} plan={plan} />)}
+            </div>
+            <p className="mt-7 text-sm text-muted-foreground">
               Vous hésitez sur la formule ?{" "}
-              <WaCta intent="pro" variant="link" className="h-auto px-0" fallback={{ label: "Créer mon compte", to: "/inscription" }}>Parler à NEXORA</WaCta>
+              <WaCta intent="pro" variant="link" className="h-auto px-0 font-semibold text-primary" fallback={{ label: "Créer mon compte", to: "/inscription" }}>Parler à NEXORA</WaCta>
             </p>
           </div>
         </Reveal>
 
-        <Reveal id="faq" className="scroll-mt-24">
-          <div className="mx-auto max-w-3xl px-5 py-14 md:py-20">
-            <Eyebrow>Vous avez des questions ?</Eyebrow>
-            <h2 className="mt-3 font-display text-3xl md:text-4xl">Tout ce qu'il faut savoir sur NEXORA.</h2>
-            <Accordion type="single" collapsible className="mt-10">
+        <Reveal id="faq" className="scroll-mt-24 bg-whatsapp-soft/35">
+          <div className="mx-auto grid max-w-7xl gap-8 px-5 py-16 md:py-20 lg:grid-cols-[minmax(14rem,0.72fr)_minmax(0,1.28fr)] lg:gap-14">
+            <div className="max-w-md">
+              <Eyebrow>Questions fréquentes</Eyebrow>
+              <h2 className="mt-3 font-display text-3xl md:text-4xl">Les réponses, sans détour.</h2>
+              <p className="mt-4 text-sm leading-relaxed text-muted-foreground">Tout ce qu'il faut savoir pour découvrir NEXORA, parler avec l'assistant ou référencer un établissement.</p>
+              <WaCta intent="client" className="mt-6 w-full sm:w-auto" fallback={{ label: "Explorer les établissements", to: "/", hash: "decouvrir" }}>Poser une question sur WhatsApp</WaCta>
+            </div>
+            <Accordion type="single" collapsible className="space-y-2.5">
               {faq.map(([question, answer], index) => (
-                <AccordionItem key={question} value={`faq-${index}`}>
-                  <AccordionTrigger className="text-base">{question}</AccordionTrigger>
-                  <AccordionContent className="text-sm leading-relaxed text-muted-foreground">{answer}</AccordionContent>
+                <AccordionItem key={question} value={`faq-${index}`} className="overflow-hidden rounded-[1.15rem] border-0 bg-card px-4 shadow-[0_14px_36px_-32px_oklch(0.215_0.019_235.1_/_0.38)] sm:px-5">
+                  <AccordionTrigger className="py-4 text-left text-sm font-semibold leading-snug hover:no-underline sm:py-5 sm:text-base">{question}</AccordionTrigger>
+                  <AccordionContent className="max-w-prose pb-5 text-sm leading-relaxed text-muted-foreground">{answer}</AccordionContent>
                 </AccordionItem>
               ))}
             </Accordion>
           </div>
         </Reveal>
 
-        <section className="bg-navy text-navy-foreground">
-          <div className="mx-auto max-w-6xl px-5 py-14 md:py-16">
-            <p className="text-xs uppercase tracking-[0.18em] text-sidebar-foreground">L'expérience NEXORA commence ici</p>
-            <h2 className="mt-3 max-w-2xl font-display text-3xl md:text-4xl">Votre prochaine découverte est peut-être à une conversation de vous.</h2>
-            <p className="mt-4 max-w-xl text-sm leading-relaxed text-sidebar-foreground">Explorez, posez vos questions, envoyez votre demande. Les professionnels suivent tout depuis leur espace.</p>
-            <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-              <Button asChild className="w-full bg-background text-foreground hover:bg-background/90 sm:w-auto"><Link to="/" hash="decouvrir">Découvrir NEXORA</Link></Button>
-              <WaCta intent="client" variant="outline" className="w-full border-sidebar-foreground/40 bg-transparent text-navy-foreground hover:bg-white/10 sm:w-auto" fallback={{ label: "Explorer les établissements", to: "/", hash: "decouvrir" }}>Parler à NEXORA sur WhatsApp</WaCta>
+        <Reveal className="bg-whatsapp-soft/50">
+          <div className="mx-auto grid max-w-7xl gap-8 px-5 py-16 md:py-20 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,0.72fr)] lg:items-center lg:gap-14">
+            <div className="max-w-2xl">
+              <Eyebrow>L'expérience NEXORA commence ici</Eyebrow>
+              <h2 className="mt-3 font-display text-3xl md:text-4xl">Votre prochaine découverte commence par une conversation.</h2>
+              <p className="mt-4 max-w-xl text-sm leading-relaxed text-muted-foreground">Explorez les établissements, posez vos questions et envoyez votre demande. Les professionnels en suivent le traitement depuis leur espace.</p>
             </div>
-            <p className="mt-6 text-sm text-sidebar-foreground">
-              Vous représentez un établissement ?{" "}
-              <AccountCta variant="link" className="h-auto px-0 text-navy-foreground underline">Référencer mon activité.</AccountCta>
-            </p>
+            <div className="rounded-[1.5rem] border border-border/60 bg-card p-5 shadow-[0_24px_60px_-46px_oklch(0.215_0.019_235.1_/_0.34)] sm:p-6">
+              <p className="font-display text-lg">Choisissez la suite</p>
+              <div className="mt-4 grid gap-2.5">
+                <WaCta intent="client" className="min-h-12 w-full justify-between rounded-xl px-4" fallback={{ label: "Explorer les établissements", to: "/", hash: "decouvrir" }}>
+                  <span>Parler à NEXORA</span><PlanArrow />
+                </WaCta>
+                <Button asChild variant="outline" className="min-h-12 w-full justify-between rounded-xl px-4"><Link to="/" hash="decouvrir"><span>Découvrir les établissements</span><PlanArrow /></Link></Button>
+              </div>
+              <p className="mt-4 text-sm text-muted-foreground">Vous représentez un établissement ?{" "}
+                <AccountCta variant="link" className="h-auto px-0 font-semibold text-foreground">Référencer mon activité</AccountCta>
+              </p>
+            </div>
           </div>
-        </section>
+        </Reveal>
       </main>
       <SiteFooter />
     </div>
   );
 }
 
+type Plan = (typeof plans)[number];
+
+function PlanCard({ plan }: { plan: Plan }) {
+  const premium = plan.name === "Premium";
+  const cardTone = plan.featured
+    ? "border-navy bg-navy text-navy-foreground shadow-[0_24px_60px_-42px_oklch(0.215_0.019_235.1_/_0.62)]"
+    : premium
+      ? "border-whatsapp/20 bg-whatsapp-soft text-foreground"
+      : "border-border/70 bg-card text-card-foreground shadow-[0_20px_56px_-44px_oklch(0.215_0.019_235.1_/_0.3)]";
+  return (
+    <article id={plan.id} className={`scroll-mt-24 flex h-full flex-col rounded-[1.4rem] border p-5 transition duration-300 hover:-translate-y-0.5 md:p-6 ${cardTone}`}>
+      <header>
+        <p className={`text-xs font-semibold uppercase tracking-[0.16em] ${plan.featured ? "text-navy-foreground/65" : "text-muted-foreground"}`}>{plan.name}</p>
+        <h3 className="mt-2 font-display text-lg text-balance md:text-xl">{plan.hook}</h3>
+        <p className={`mt-3 text-[0.82rem] leading-relaxed ${plan.featured ? "text-navy-foreground/75" : "text-muted-foreground"}`}>{plan.text}</p>
+      </header>
+      <PlanFeatures points={plan.points} className="mt-5 grid gap-y-2.5" featured={plan.featured} />
+      <div className={`mt-auto flex flex-col gap-3 border-t pt-4 ${plan.featured ? "mt-5 border-navy-foreground/15" : "mt-5 border-border/70"}`}>
+        <p className={`text-[0.72rem] font-medium leading-snug ${plan.featured ? "text-navy-foreground/75" : "text-muted-foreground"}`}>{plan.price}</p>
+        {premium ? (
+          <WaCta intent="pro" variant="outline" className="h-11 w-full justify-between gap-3 rounded-xl border-foreground/15 bg-card px-3.5 font-semibold" fallback={{ label: "Créer mon compte", to: "/inscription" }}>
+            <span>{plan.cta}</span><PlanArrow />
+          </WaCta>
+        ) : (
+          <AccountCta
+            variant={plan.featured ? "default" : "outline"}
+            className={plan.featured
+              ? "h-11 w-full justify-between gap-3 rounded-xl bg-card px-3.5 font-semibold text-foreground hover:bg-background/90"
+              : "h-11 w-full justify-between gap-3 rounded-xl px-3.5 font-semibold"}
+          >
+            <span>{plan.cta}</span><PlanArrow />
+          </AccountCta>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function PlanArrow() {
+  return (
+    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-muted" aria-hidden="true">
+      <ArrowRight size={14} />
+    </span>
+  );
+}
+
+function PlanFeatures({ points, className, featured = false }: { points: readonly string[]; className?: string; featured?: boolean }) {
+  return (
+    <ul className={className}>
+      {points.map((point) => (
+        <li key={point} className={`flex items-start gap-2 text-[0.8rem] leading-[1.45] ${featured ? "text-navy-foreground/85" : "text-foreground/85"}`}>
+          <Check size={14} strokeWidth={1.8} className={`mt-0.5 shrink-0 ${featured ? "text-navy-foreground/65" : "text-muted-foreground"}`} aria-hidden="true" />
+          <span>{point}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function Hero() {
   return (
-    <section className="relative overflow-hidden text-white">
-      <img src={photos.hero} alt="" className="nx-hero-photo absolute inset-0 h-full w-full object-cover" />
-      <div className="absolute inset-0 bg-gradient-to-b from-navy/75 via-navy/55 to-navy/80 sm:bg-gradient-to-r sm:from-navy/80 sm:via-navy/50 sm:to-navy/25" />
-      <div className="pointer-events-none absolute -right-16 top-10 hidden h-64 w-64 rounded-full border border-white/15 lg:block" aria-hidden="true" />
-      <p className="pointer-events-none absolute bottom-8 left-6 hidden origin-left -rotate-90 text-[0.68rem] tracking-[0.42em] text-white/45 lg:block" aria-hidden="true">KINSHASA</p>
-      <div className="relative mx-auto grid max-w-6xl items-center gap-8 px-5 py-12 md:py-16 lg:grid-cols-[minmax(0,1.05fr)_minmax(16rem,0.8fr)] lg:gap-12">
-        <div>
-          <p className="text-xs uppercase tracking-[0.18em] text-white/75">La découverte locale, simplifiée par l'IA</p>
-          <h1 className="mt-4 max-w-xl font-display text-4xl leading-[1.05] md:text-6xl">Les bonnes adresses, à portée de conversation.</h1>
-          <p className="mt-4 max-w-md text-base leading-snug text-white/85">Restaurants, hôtels, logements et salons. La demande part sur WhatsApp.</p>
-          <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-            <Button asChild className="w-full sm:w-auto"><Link to="/" hash="decouvrir">Explorer les établissements <ArrowRight className="h-4 w-4" /></Link></Button>
-            <WaCta intent="client" variant="outline" className="w-full border-white/40 bg-white/10 text-white hover:bg-white/20 sm:w-auto" fallback={{ label: "Voir la conversation", to: "/", hash: "demonstration" }}>Discuter avec NEXORA sur WhatsApp</WaCta>
+    <section className="relative overflow-hidden bg-whatsapp-soft/35 text-foreground">
+      <div className="relative mx-auto grid max-w-7xl items-center gap-8 px-5 py-12 sm:py-16 lg:min-h-[min(760px,calc(100dvh-5rem))] lg:grid-cols-[0.95fr_1.05fr] lg:gap-12 lg:py-20">
+        <div className="relative z-10 max-w-2xl py-2">
+          <h1 className="max-w-[12ch] font-display text-[clamp(3.2rem,6vw,5.25rem)] font-semibold leading-[0.94] tracking-[-0.055em] text-foreground">
+            Les bonnes adresses, à portée de conversation.
+          </h1>
+          <p className="mt-5 max-w-md text-lg leading-relaxed text-muted-foreground">Restaurants, hôtels, logements et salons. La demande part sur WhatsApp.</p>
+          <div className="mt-7 flex flex-col items-start gap-3.5 sm:flex-row sm:items-center">
+            <WaCta
+              intent="client"
+              className="nx-press min-h-12 w-full rounded-xl bg-whatsapp px-5 text-whatsapp-foreground shadow-[0_12px_28px_-18px_var(--whatsapp)] hover:bg-whatsapp/90 sm:w-auto"
+            >
+              <MessageCircle className="h-4 w-4" strokeWidth={1.8} />
+              Discuter avec NEXORA sur WhatsApp
+            </WaCta>
+            <Link to="/" hash="decouvrir" className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-foreground transition-colors hover:text-muted-foreground">
+              Explorer les établissements
+              <ArrowRight className="h-4 w-4" strokeWidth={1.8} />
+            </Link>
           </div>
-          <p className="mt-5 text-sm text-white/75">
-            <Link to="/" hash="etablissements" className="underline decoration-white/40 underline-offset-4">Vous gérez un établissement ?</Link>
-          </p>
-          <AccountCta className="mt-3 w-full bg-white text-foreground hover:bg-white/90 sm:w-auto">Référencer mon établissement</AccountCta>
         </div>
         <HeroDemo />
       </div>
@@ -407,24 +478,84 @@ function Hero() {
 }
 
 function HeroDemo() {
-  const screen = waScreens[0];
-  if (!screen) return null;
   return (
-    <figure className="relative mx-auto w-full max-w-[15rem] sm:max-w-[17rem]" aria-label="Conversation WhatsApp avec NEXORA">
-      <img src={screen.src} alt={screen.alt} className="nx-phone relative h-auto w-full" />
-    </figure>
+    <PhoneConversationPreview className="mx-auto w-full max-w-[33rem]" />
   );
 }
 
 function PhoneFlow() {
   return (
-    <ul className="mt-8 flex snap-x snap-mandatory gap-4 overflow-x-auto pb-4 [-ms-overflow-style:none] [scrollbar-width:none] sm:gap-6 [&::-webkit-scrollbar]:hidden">
-      {waScreens.slice(1).map((screen) => (
-        <li key={screen.src} className="w-[13.5rem] shrink-0 snap-center sm:w-[15.5rem]">
-          <img src={screen.src} alt={screen.alt} className="nx-phone h-auto w-full" />
+    <ul className="grid gap-4 sm:grid-cols-3 sm:gap-3 lg:gap-4">
+      {conversationSteps.map((step) => (
+        <li key={step.title} className="min-w-0">
+          <figure className="overflow-hidden rounded-[1.5rem] border border-foreground/5 bg-whatsapp-soft/35 shadow-[0_18px_42px_-34px_oklch(0.215_0.019_235.1_/_0.42)]">
+            <img
+              src={step.src}
+              alt={step.alt}
+              loading="lazy"
+              className="aspect-[2/3] w-full object-cover"
+            />
+            <figcaption className="border-t border-foreground/5 bg-card px-4 py-3 text-sm font-semibold text-foreground">
+              {step.title}
+            </figcaption>
+          </figure>
         </li>
       ))}
     </ul>
+  );
+}
+
+function PhoneConversationPreview({ className = "" }: { className?: string }) {
+  const [activeStep, setActiveStep] = useState(0);
+
+  useEffect(() => {
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (reducedMotion.matches) return;
+    const timer = window.setInterval(() => {
+      setActiveStep((current) => (current + 1) % conversationSteps.length);
+    }, 5600);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const currentStep = conversationSteps[activeStep] ?? conversationSteps[0];
+
+  return (
+    <figure className={`w-full ${className}`} aria-label="Aperçu animé de la conversation WhatsApp NEXORA">
+      <div className="overflow-hidden rounded-[1.75rem]">
+        <div className="relative aspect-[2/3] w-full">
+          {conversationSteps.map((step, index) => (
+            <img
+              key={step.src}
+              src={step.src}
+              alt={index === activeStep ? step.alt : ""}
+              aria-hidden={index !== activeStep}
+              fetchPriority={index === 0 ? "high" : "auto"}
+              className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-700 motion-reduce:transition-none ${index === activeStep ? "opacity-100" : "opacity-0"}`}
+            />
+          ))}
+        </div>
+      </div>
+      <figcaption className="mt-3 flex items-center justify-between gap-4">
+        <span className="text-sm font-semibold">{currentStep.title}</span>
+        <div className="flex items-center gap-1.5" role="group" aria-label="Étapes de la conversation">
+          {conversationSteps.map((step, index) => (
+            <button
+              key={step.title}
+              type="button"
+              aria-label={step.title}
+              aria-pressed={index === activeStep}
+              className="grid h-8 w-8 place-items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => setActiveStep(index)}
+            >
+              <span className={`h-1.5 rounded-full transition-[width,background-color] duration-300 motion-reduce:transition-none ${index === activeStep ? "w-5 bg-foreground" : "w-1.5 bg-foreground/30"}`} />
+            </button>
+          ))}
+        </div>
+      </figcaption>
+      <span className="sr-only" aria-live="polite" aria-atomic="true">
+        Conversation en démonstration : étape {activeStep + 1} sur {conversationSteps.length}, {currentStep.title}.
+      </span>
+    </figure>
   );
 }
 
@@ -441,13 +572,19 @@ function WaCta({
 }: {
   intent: WhatsappIntent;
   children: ReactNode;
-  fallback: { label: string; to: "/" | "/inscription"; hash?: string };
+  fallback?: { label: string; to: "/" | "/inscription"; hash?: string };
   variant?: "default" | "secondary" | "outline" | "ghost" | "link";
   className?: string;
 }) {
   const href = nexoraWhatsappUrl(intent);
+  const whatsappClassName = variant === "default"
+    ? `bg-whatsapp text-whatsapp-foreground hover:bg-whatsapp/90 ${className ?? ""}`
+    : className;
   if (!href) {
-    return <Button asChild variant={variant} className={className}><Link to={fallback.to} hash={fallback.hash}>{fallback.label}</Link></Button>;
+    if (!fallback) {
+      return <Button type="button" variant={variant} className={whatsappClassName} disabled title="Le numéro WhatsApp central n'est pas configuré.">{children}</Button>;
+    }
+    return <Button asChild variant={variant} className={whatsappClassName}><Link to={fallback.to} {...(fallback.hash ? { hash: fallback.hash } : {})}>{fallback.label}</Link></Button>;
   }
-  return <Button asChild variant={variant} className={className}><a href={href} target="_blank" rel="noreferrer">{children}</a></Button>;
+  return <Button asChild variant={variant} className={whatsappClassName}><a href={href} target="_blank" rel="noreferrer">{children}</a></Button>;
 }

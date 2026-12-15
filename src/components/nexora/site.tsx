@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Menu, X } from "lucide-react";
+import { ArrowRight, Menu, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Logo } from "@/components/nexora/Logo";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,12 @@ const links = [
   ["Nos solutions", "solutions"],
   ["Abonnements", "abonnement"],
   ["FAQ", "faq"],
+] as const;
+
+const mobileGroups = [
+  { title: "Explorer", links: links.slice(0, 2) },
+  { title: "Pour les professionnels", links: links.slice(2, 5) },
+  { title: "Aide", links: links.slice(5) },
 ] as const;
 
 function useSignedIn() {
@@ -49,6 +55,20 @@ export function SiteHeader() {
   const signedIn = useSignedIn();
   const [open, setOpen] = useState(false);
 
+  useEffect(() => {
+    if (!open) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [open]);
+
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur-sm">
       <div className="mx-auto flex h-[4.25rem] max-w-7xl items-center justify-between gap-4 px-5">
@@ -78,17 +98,66 @@ export function SiteHeader() {
         </button>
       </div>
       {open ? (
-        <nav id="site-menu" className="grid gap-1 border-t border-border px-5 py-3 text-sm xl:hidden" aria-label="Navigation mobile">
-          <AccountCta className="mb-2 w-full" onClick={() => setOpen(false)}>Référencer mon établissement</AccountCta>
-          {links.map(([label, hash]) => (
-            <Link key={hash} to="/" hash={hash} className="rounded-md px-2 py-2.5 hover:bg-secondary" onClick={() => setOpen(false)}>{label}</Link>
-          ))}
-          {signedIn ? (
-            <Link to="/espace" className="rounded-md px-2 py-2.5 hover:bg-secondary" onClick={() => setOpen(false)}>Tableau de bord</Link>
-          ) : (
-            <Link to="/connexion" className="rounded-md px-2 py-2.5 hover:bg-secondary" onClick={() => setOpen(false)}>Connexion</Link>
-          )}
-        </nav>
+        <>
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Fermer la navigation"
+            className="fixed inset-x-0 bottom-0 top-[4.25rem] z-30 bg-navy/20 backdrop-blur-sm xl:hidden"
+            onClick={() => setOpen(false)}
+          />
+          <nav
+            id="site-menu"
+            className="fixed inset-x-0 bottom-0 top-[4.25rem] z-40 overflow-y-auto border-t border-border/70 bg-background/95 px-5 pb-8 pt-5 text-foreground backdrop-blur-2xl xl:hidden"
+            aria-label="Navigation mobile"
+          >
+            <div className="mx-auto max-w-2xl">
+              <div className="rounded-[1.6rem] bg-navy p-5 text-navy-foreground sm:p-6">
+                <p className="text-xs font-medium text-navy-foreground/65">Espace professionnel</p>
+                <h2 className="mt-2 max-w-sm font-display text-2xl font-semibold leading-tight">Faites découvrir votre établissement.</h2>
+                <AccountCta
+                  className="mt-4 min-h-11 w-full justify-between rounded-xl bg-card px-4 font-semibold text-foreground hover:bg-background sm:w-auto sm:min-w-64"
+                  onClick={() => setOpen(false)}
+                >
+                  <span>Référencer mon établissement</span>
+                  <ArrowRight className="h-4 w-4" />
+                </AccountCta>
+              </div>
+
+              <div className="mt-6 grid gap-x-8 gap-y-5 sm:grid-cols-2">
+                {mobileGroups.map((group) => (
+                  <section key={group.title} aria-label={group.title}>
+                    <h3 className="mb-2 px-1 text-xs font-semibold text-muted-foreground">{group.title}</h3>
+                    <ul className="divide-y divide-border/70">
+                      {group.links.map(([label, hash]) => (
+                        <li key={hash}>
+                          <Link
+                            to="/"
+                            hash={hash}
+                            className="flex min-h-11 items-center justify-between rounded-lg px-1 text-[0.95rem] font-medium transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            onClick={() => setOpen(false)}
+                          >
+                            {label}
+                            <ArrowRight className="h-3.5 w-3.5 text-muted-foreground/60" />
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ))}
+              </div>
+
+              <Link
+                to={signedIn ? "/espace" : "/connexion"}
+                className="mt-6 flex min-h-12 items-center justify-between rounded-xl border border-border bg-card px-4 text-sm font-semibold transition-colors hover:bg-secondary"
+                onClick={() => setOpen(false)}
+              >
+                {signedIn ? "Ouvrir mon tableau de bord" : "Connexion à mon espace"}
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+            </div>
+          </nav>
+        </>
       ) : null}
     </header>
   );
@@ -112,7 +181,6 @@ const pros: FooterItem[] = [
   { label: "Hôtels", to: "/", hash: "hotels" },
   { label: "Logements meublés", to: "/", hash: "logements" },
   { label: "Salons et bien-être", to: "/", hash: "salons" },
-  { label: "Connexion à mon espace", to: "/connexion" },
 ];
 
 const help: FooterItem[] = [
@@ -160,10 +228,10 @@ function FooterAnchor({ item }: { item: FooterItem }) {
   const className = "hover:text-navy-foreground";
   if ("intent" in item) {
     const href = nexoraWhatsappUrl(item.intent);
-    if (!href) return <PageLink to={item.fallback.to} hash={item.fallback.hash} className={className}>{item.fallback.label}</PageLink>;
+    if (!href) return <PageLink to={item.fallback.to} {...(item.fallback.hash ? { hash: item.fallback.hash } : {})} className={className}>{item.fallback.label}</PageLink>;
     return <a href={href} target="_blank" rel="noreferrer" className={className}>{item.label}</a>;
   }
-  return <PageLink to={item.to} hash={item.hash} className={className}>{item.label}</PageLink>;
+  return <PageLink to={item.to} {...(item.hash ? { hash: item.hash } : {})} className={className}>{item.label}</PageLink>;
 }
 
 function PageLink({ to, hash, className, children }: { to: "/" | "/connexion" | "/inscription" | "/espace"; hash?: string; className: string; children: ReactNode }) {

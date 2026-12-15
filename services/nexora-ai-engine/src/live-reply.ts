@@ -3,6 +3,8 @@ import {
   CONVERSATION_RULES,
   type ApprovedEstablishment,
 } from "../../../packages/nexora-protocol/src/conversation.ts";
+import type { ChannelActionPlan } from "../../../packages/nexora-protocol/src/tools.ts";
+import { planChannelAction } from "./business-actions.ts";
 
 const rpcForCategory: Record<string, string> = {
   restaurant: "get_public_menu", hotel: "get_public_room_types",
@@ -11,7 +13,7 @@ const rpcForCategory: Record<string, string> = {
 const policy = {
   none: "Le registre NEXORA ne contient aucun établissement actif et approuvé qui correspond à cette demande.",
   availability: "Je ne peux pas confirmer une disponibilité ici. Donnez le nom de l’établissement pour voir les offres publiées dans NEXORA.",
-  action: "Je ne crée pas encore de réservation ni de commande sur WhatsApp. Indiquez l’établissement et ce que vous cherchez : je vous donne les offres publiées.",
+  action: "Il me manque le nom de l’établissement ou les informations nécessaires pour transmettre votre demande.",
 } as const;
 const money = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "USD" });
 
@@ -79,6 +81,8 @@ export async function groundedLiveReply(input: {
   snippet?: Turn[];
   catalog: ApprovedEstablishment[];
   loadDetails: (rpc: string, id: string) => Promise<Record<string, unknown>[]>;
+  allowActions?: boolean;
+  actionUnavailableMessage?: string;
   fetchImpl?: typeof fetch;
 }) {
   const normalizeMsg = (value: string) => normalize(value);
@@ -111,15 +115,43 @@ export async function groundedLiveReply(input: {
   let intent = typeof choice.intent === "string" ? choice.intent : "clarify";
   const ids = new Set(Array.isArray(choice.ids) ? choice.ids.slice(0, 4) : []);
   const found = catalog.filter((row) => ids.has(row.id));
+  let action: ChannelActionPlan | null = null;
+  let actionUsage: { input_tokens: number; output_tokens: number } | null = null;
   if (intent === "greeting" && (input.previous.trim() || snippet.length > 0 || !isBriefGreeting(input.message))) {
     intent = found.length ? "discover" : current.length > 12 ? "clarify" : "discover";
   }
 
-  let facts = policy.none;
+  let facts: string = policy.none;
   if (intent === "discover") facts = listEstablishments(found) || policy.none;
   else if (intent === "none") facts = policy.none;
-  else if (intent === "availability" || intent === "action") {
-    facts = `${policy[intent]}${found.length ? `\n\n${listEstablishments(found)}` : ""}`;
+  else if (intent === "availability") {
+    facts = `${policy.availability}${found.length ? `\n\n${listEstablishments(found)}` : ""}`;
+  } else if (intent === "action") {
+    if (input.allowActions === false) {
+      facts = input.actionUnavailableMessage ?? "L’enregistrement des commandes et réservations sur ce canal est désactivé. Le client peut contacter directement l’établissement depuis sa fiche NEXORA.";
+    } else if (found.length !== 1 || !found[0]) {
+      facts = "Pour transmettre la demande, indiquez le nom exact de l’établissement. Les demandes sont enregistrées uniquement auprès d’une fiche active et approuvée.";
+    } else {
+      const business = found[0];
+      const rpc = rpcForCategory[business.category];
+      const offers = rpc ? await input.loadDetails(rpc, business.id) : [];
+      const tables = business.category === "restaurant" ? await input.loadDetails("get_public_restaurant_tables", business.id) : [];
+      const staff = business.category === "beauty" ? await input.loadDetails("get_public_staff", business.id) : [];
+      const plan = await planChannelAction({
+        apiKey: input.apiKey,
+        message: input.message,
+        previous: input.previous,
+        snippet,
+        business,
+        offers,
+        tables,
+        staff,
+        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+      });
+      action = plan.action;
+      actionUsage = plan.usage;
+      facts = plan.question ?? policy.action;
+    }
   } else if (intent === "details" && found.length === 1 && found[0]) {
     const row = found[0];
     const rpc = rpcForCategory[row.category];
@@ -148,6 +180,17 @@ export async function groundedLiveReply(input: {
     ].join("\n\n");
   }
 
+  if (action) {
+    return {
+      configured: true,
+      text: "",
+      model: classify.model,
+      error: null,
+      usage: mergeUsage(classify.usage, actionUsage),
+      action,
+    };
+  }
+
   const composed = await composeReply({
     apiKey: input.apiKey,
     message: input.message,
@@ -155,9 +198,9 @@ export async function groundedLiveReply(input: {
     instructions: input.instructions,
     snippet,
     facts,
-    fetchImpl: input.fetchImpl,
+    ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
   });
-  const usage = mergeUsage(classify.usage, composed.usage);
+  const usage = mergeUsage(mergeUsage(classify.usage, actionUsage), composed.usage);
   if (composed.error || !composed.configured) {
     return { ...composed, text: composed.text || facts.slice(0, 900), usage };
   }

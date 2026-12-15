@@ -24,10 +24,10 @@ export function StatusPill({ value }: { value: string }) {
 
 export function PageHeader({ title, description, actions }: { title: string; description?: string; actions?: ReactNode }) {
   return (
-    <div className="mb-6 grid grid-cols-1 gap-3 sm:flex sm:items-end sm:justify-between">
+    <div className="mb-8 grid grid-cols-1 gap-4 sm:flex sm:items-end sm:justify-between sm:gap-6">
       <div className="min-w-0">
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">{title}</h1>
-        {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
+        <h1 className="font-display text-3xl font-semibold tracking-tight text-foreground sm:text-[2.1rem]">{title}</h1>
+        {description && <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted-foreground">{description}</p>}
       </div>
       {actions && <div className="flex shrink-0 flex-wrap gap-2">{actions}</div>}
     </div>
@@ -35,7 +35,7 @@ export function PageHeader({ title, description, actions }: { title: string; des
 }
 
 export function Panel({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={cn("rounded-lg border border-border bg-card p-5 shadow-card", className)}>{children}</div>;
+  return <div className={cn("rounded-2xl border border-border/80 bg-card p-5 shadow-card sm:p-6", className)}>{children}</div>;
 }
 
 export const fieldClass = "w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30";
