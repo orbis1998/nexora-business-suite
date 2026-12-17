@@ -176,9 +176,13 @@ function RestaurantWorkspace({ businessId }: { businessId: string }) {
       <Panel>
         <h2 className="font-semibold">Réservations</h2>
         <Table
-          headers={["Client", "Date", "Heure", "Couverts", "Table", "Statut"]}
+          headers={["Client", "Contact", "Date", "Heure", "Couverts", "Table", "Statut"]}
           rows={reservations.map((row) => [
-            text(row, "customer_name"),
+            <div key={`${row.id}-client`}>
+              <div>{text(row, "customer_name")}</div>
+              {text(row, "notes") ? <div className="mt-1 text-xs text-muted-foreground">{text(row, "notes")}</div> : null}
+            </div>,
+            text(row, "customer_phone") || text(row, "customer_wa_id") || "—",
             text(row, "reserved_on"),
             text(row, "reserved_at").slice(0, 5),
             text(row, "guests"),
@@ -203,10 +207,14 @@ function RestaurantWorkspace({ businessId }: { businessId: string }) {
       <Panel>
         <h2 className="font-semibold">Commandes</h2>
         <Table
-          headers={["Réf.", "Client", "Mode", "Total", "Statut"]}
+          headers={["Réf.", "Client", "Contact", "Mode", "Total", "Statut"]}
           rows={orders.map((row) => [
             text(row, "ref"),
-            text(row, "customer_name"),
+            <div key={`${row.id}-client`}>
+              <div>{text(row, "customer_name")}</div>
+              {text(row, "notes") ? <div className="mt-1 text-xs text-muted-foreground">{text(row, "notes")}</div> : null}
+            </div>,
+            text(row, "customer_phone") || text(row, "customer_wa_id") || "—",
             labelOf(modeLabels, text(row, "mode")),
             formatMoney(cents(row, "total_cents")),
             <StatusButtons key={row.id} status={text(row, "status")} options={orderFlow[text(row, "status")] ?? []} labels={orderLabels} onPick={(status) => void run(() => callRpc("set_food_order_status", { p_id: row.id, p_status: status }), "Commande mise à jour", reload)} />,

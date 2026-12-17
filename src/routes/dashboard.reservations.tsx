@@ -92,12 +92,25 @@ function ReservationsPage() {
       <Panel className="overflow-x-auto">
         {loading ? <p className="text-sm text-muted-foreground">Chargement des demandes…</p> : rows.length === 0 ? <p className="text-sm text-muted-foreground">Aucune réservation enregistrée pour cet établissement.</p> : (
           <table className="w-full min-w-[760px] text-sm">
-            <thead><tr>{["Type", "Client", "Date et heure", "Détail", "Statut", "Actions"].map((header) => <th key={header} className="py-2 pr-3 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground">{header}</th>)}</tr></thead>
+            <thead><tr>{["Type", "Client", "Contact", "Date et heure", "Détail", "Statut", "Actions"].map((header) => <th key={header} className="py-2 pr-3 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground">{header}</th>)}</tr></thead>
             <tbody>
               {rows.map((row) => (
                 <tr key={row.id} className="border-t border-border">
                   <td className="py-3 pr-3">{kinds[row.kind] ?? row.kind}</td>
-                  <td className="py-3 pr-3">{row.customer_name}</td>
+                  <td className="py-3 pr-3">
+                    <div>{row.customer_name}</div>
+                    {row.notes ? <div className="mt-1 text-xs text-muted-foreground">{row.notes}</div> : null}
+                  </td>
+                  <td className="py-3 pr-3">
+                    {row.customer_phone || row.customer_wa_id
+                      ? (
+                        <div className="space-y-0.5 text-xs">
+                          {row.customer_phone ? <div>WhatsApp {row.customer_phone}</div> : null}
+                          {!row.customer_phone && row.customer_wa_id ? <div>{row.customer_wa_id}</div> : null}
+                        </div>
+                      )
+                      : "—"}
+                  </td>
                   <td className="py-3 pr-3">{row.moment}</td>
                   <td className="py-3 pr-3">{row.detail}</td>
                   <td className="py-3 pr-3"><StatusPill value={labelOf(bookingLabels, row.status)} /></td>

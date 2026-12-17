@@ -149,6 +149,9 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
     stage = "catalog";
     const catalog = await loadCatalog(message);
     stage = "provider";
+    const customerBookings = Array.isArray(body["customer_bookings"])
+      ? body["customer_bookings"].filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object")
+      : [];
     const reply = await groundedLiveReply({
       apiKey,
       message,
@@ -157,6 +160,7 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
       snippet: readSnippet(body["snippet"]),
       catalog,
       allowActions: body["allow_actions"] === true,
+      customerBookings,
       async loadDetails(rpc, id) {
         stage = "offers";
         if (!env.supabaseUrl || !env.anonKey) throw new Error("Registre indisponible");
@@ -204,6 +208,9 @@ async function voiceNote(req: IncomingMessage, res: ServerResponse) {
     }
     stage = "reply";
     const env = supabaseRead();
+    const customerBookings = Array.isArray(body["customer_bookings"])
+      ? body["customer_bookings"].filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object")
+      : [];
     const reply = await groundedLiveReply({
       apiKey: conversationApiKey(process.env) || apiKey,
       message: transcript.slice(0, 900),
@@ -212,6 +219,7 @@ async function voiceNote(req: IncomingMessage, res: ServerResponse) {
       snippet: readSnippet(body["snippet"]),
       catalog: await loadCatalog(transcript),
       allowActions: false,
+      customerBookings,
       actionUnavailableMessage: "Pour enregistrer cette demande de réservation ou de commande, envoyez les détails dans un message écrit.",
       async loadDetails(rpc, id) {
         if (!env.supabaseUrl || !env.anonKey) throw new Error("Registre indisponible");

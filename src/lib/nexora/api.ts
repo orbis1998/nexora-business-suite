@@ -343,11 +343,11 @@ export async function fetchRestaurant(businessId: string) {
     rows(
       supabase
         .from("table_reservations")
-        .select("id, customer_name, reserved_on, reserved_at, guests, status, restaurant_tables(name)")
+        .select("id, customer_name, reserved_on, reserved_at, guests, status, customer_phone, customer_wa_id, notes, restaurant_tables(name)")
         .eq("business_id", businessId)
         .order("reserved_on", { ascending: false }),
     ),
-    rows(supabase.from("food_orders").select("id, ref, customer_name, mode, total_cents, status").eq("business_id", businessId).order("created_at", { ascending: false })),
+    rows(supabase.from("food_orders").select("id, ref, customer_name, mode, total_cents, status, customer_phone, customer_wa_id, notes").eq("business_id", businessId).order("created_at", { ascending: false })),
   ]);
   return { tables, menu, reservations, orders };
 }

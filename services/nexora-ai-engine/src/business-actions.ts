@@ -326,6 +326,32 @@ function ask(fields: string[]) {
   return `Pour transmettre votre demande, précisez ${unique.map((field) => names[field] ?? field).join(", ")}.`;
 }
 
+/** Occasion / event / free-form notes to attach for the establishment. */
+export function extractNotes(value: string): string {
+  const normalized = normalize(value);
+  const labels: string[] = [];
+  const occasions: [RegExp, string][] = [
+    [/\banniversaire\b|\bbirthday\b/, "anniversaire"],
+    [/\bmariage\b|\bwedding\b/, "mariage"],
+    [/\breunion\b|\br[eé]union\b|\bmeeting\b|\bprofessionnel\b/, "réunion"],
+    [/\bromantique\b|\bcouple\b/, "dîner romantique"],
+    [/\banniversaire de mariage\b/, "anniversaire de mariage"],
+    [/\bevenement\b|\b[eé]v[eé]nement\b|\bfete\b|\bf[eê]te\b|\bc[eé]l[eé]bration\b/, "événement"],
+  ];
+  for (const [pattern, label] of occasions) {
+    if (pattern.test(normalized) && !labels.includes(label)) labels.push(label);
+  }
+  const free = value.match(
+    /(?:\b(?:pour|occasion|note|precision|pr[eé]cision|type d['’ ]?[eé]v[eé]nement)\b\s*[:\-]?\s*)([^\n.!?]{3,140})/i,
+  );
+  const freeNote = free?.[1]?.trim().replace(/\s+/g, " ").slice(0, 180) ?? "";
+  const parts = [...labels];
+  if (freeNote && !parts.some((label) => normalize(freeNote).includes(normalize(label)))) {
+    parts.push(freeNote);
+  }
+  return parts.join(" · ").slice(0, 400);
+}
+
 function kinshasaToday() {
   const dateParts = new Intl.DateTimeFormat("en", {
     timeZone: "Africa/Kinshasa", year: "numeric", month: "2-digit", day: "2-digit",
@@ -402,12 +428,20 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
     if (missing.length) return noAction(ask(missing), missing, null);
     const table = (input.tables ?? []).find((row) => Number(row["capacity"]) >= Number(guests)) ?? null;
     if (!table) return noAction("Aucune table publiée ne peut accueillir ce nombre de personnes. La capacité max actuelle est limitée.", ["table"], null);
+    const notes = extractNotes(clientText);
     return {
       question: null,
       missingFields: [],
       action: {
         name: "create_table_reservation_channel", business_id: input.business.id,
-        params: { p_table_id: String(table["id"]), p_customer_name: customer!, p_reserved_on: date!, p_reserved_at: time!, p_guests: guests! },
+        params: {
+          p_table_id: String(table["id"]),
+          p_customer_name: customer!,
+          p_reserved_on: date!,
+          p_reserved_at: time!,
+          p_guests: guests!,
+          ...(notes ? { p_notes: notes } : {}),
+        },
       },
       usage: null,
     };
@@ -426,12 +460,18 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
       !mode && "mode",
     ].filter((field): field is string => Boolean(field));
     if (!missing.length) {
+      const notes = extractNotes(clientText);
       return {
         question: null,
         missingFields: [],
         action: {
           name: "create_food_order_channel", business_id: input.business.id,
-          params: { p_customer_name: customer!, p_mode: mode!, p_items: items },
+          params: {
+            p_customer_name: customer!,
+            p_mode: mode!,
+            p_items: items,
+            ...(notes ? { p_notes: notes } : {}),
+          },
         },
         usage: null,
       };
@@ -491,12 +531,18 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
       !mode && "mode",
     ].filter((field): field is string => Boolean(field));
     if (missing.length) return noAction(ask(missing), missing);
+    const notes = extractNotes(clientText);
     return {
       question: null,
       missingFields: [],
       action: {
         name: "create_food_order_channel", business_id: businessId,
-        params: { p_customer_name: customer!, p_mode: mode!, p_items: cleanItems },
+        params: {
+          p_customer_name: customer!,
+          p_mode: mode!,
+          p_items: cleanItems,
+          ...(notes ? { p_notes: notes } : {}),
+        },
       },
       usage: completion.usage,
     };
@@ -524,12 +570,20 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
       .filter((field): field is string => Boolean(field));
     if (missing.length) return noAction(ask(missing), missing);
     if (!table) return noAction("Aucune table publiée ne peut accueillir ce nombre de personnes. La capacité max actuelle est limitée.", ["table"]);
+    const notes = extractNotes(clientText);
     return {
       question: null,
       missingFields: [],
       action: {
         name: "create_table_reservation_channel", business_id: businessId,
-        params: { p_table_id: String(table?.["id"]), p_customer_name: customer!, p_reserved_on: String(date), p_reserved_at: String(time), p_guests: Number(guests) },
+        params: {
+          p_table_id: String(table?.["id"]),
+          p_customer_name: customer!,
+          p_reserved_on: String(date),
+          p_reserved_at: String(time),
+          p_guests: Number(guests),
+          ...(notes ? { p_notes: notes } : {}),
+        },
       },
       usage: completion.usage,
     };

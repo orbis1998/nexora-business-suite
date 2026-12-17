@@ -98,6 +98,45 @@ function formatGuidance(rows: Record<string, unknown>[]) {
   return parts.join("\n").slice(0, 1600);
 }
 
+const bookingStatusLabel: Record<string, string> = {
+  pending: "en attente de validation par l’établissement",
+  confirmed: "confirmée / validée par l’établissement",
+  cancelled: "annulée",
+  completed: "terminée",
+  received: "reçue par l’établissement",
+  preparing: "en préparation",
+  ready: "prête",
+  delivered: "livrée / remise",
+};
+
+function formatCustomerBookings(rows: Record<string, unknown>[] | undefined) {
+  if (!Array.isArray(rows) || rows.length === 0) return "";
+  const lines = rows.slice(0, 8).map((row) => {
+    const kind = row["kind"] === "order" ? "commande" : "réservation";
+    const status = typeof row["status"] === "string" ? (bookingStatusLabel[row["status"]] ?? row["status"]) : "inconnu";
+    const business = typeof row["business"] === "string" ? row["business"] : "établissement";
+    const name = typeof row["customer_name"] === "string" && row["customer_name"].trim()
+      ? ` pour ${row["customer_name"].trim()}`
+      : "";
+    const when = typeof row["when"] === "string" && row["when"] ? ` le ${row["when"]}` : "";
+    const guests = typeof row["guests"] === "number" ? ` · ${row["guests"]} pers.` : "";
+    const notes = typeof row["notes"] === "string" && row["notes"].trim() ? ` · note : ${row["notes"].trim()}` : "";
+    const ref = typeof row["reference"] === "string" && row["reference"]
+      ? row["reference"]
+      : typeof row["ref"] === "string" ? row["ref"] : "";
+    const total = typeof row["total_cents"] === "number"
+      ? ` · total ${money.format(row["total_cents"] / 100)}`
+      : "";
+    const mode = typeof row["mode"] === "string" && row["mode"] ? ` · mode ${row["mode"]}` : "";
+    return `• ${kind} chez ${business}${name}${when}${guests}${mode}${total}${notes}${ref ? ` · réf. ${ref}` : ""} — statut : ${status}`;
+  });
+  return [
+    "Demandes déjà enregistrées pour ce client WhatsApp (source unique pour répondre au statut) :",
+    ...lines,
+    "Si le client demande si c’est validé : utilise uniquement ces statuts. Ne dis jamais qu’aucune demande n’existe si une ligne apparaît ici.",
+  ].join("\n");
+}
+
 function isBriefGreeting(message: string) {
   const compact = normalize(message).replace(/[!?.…,]/g, " ").replace(/\s+/g, " ").trim();
   if (!compact || compact.length > 48) return false;
@@ -221,6 +260,7 @@ export async function groundedLiveReply(input: {
   loadDetails: (rpc: string, id: string) => Promise<Record<string, unknown>[]>;
   allowActions?: boolean;
   actionUnavailableMessage?: string;
+  customerBookings?: Record<string, unknown>[];
   fetchImpl?: typeof fetch;
 }) {
   const snippet = Array.isArray(input.snippet) ? input.snippet : [];
@@ -274,6 +314,10 @@ export async function groundedLiveReply(input: {
   let operatorInstructions = input.instructions;
   if (isBriefGreeting(input.message) && !isActionRequest(input.message)) intent = "greeting";
 
+  const bookingFacts = formatCustomerBookings(input.customerBookings);
+  const asksBookingStatus = /\b(?:valid[eé]|confirm[eé]|statut|status|acceptee|accept[eé]|refus[eé]|annul[eé]|ma (?:reservation|commande)|mon (?:dossier|rdv))\b/.test(
+    normalize(input.message),
+  );
   let facts: string = policy.none;
   if (intent === "discover") facts = listEstablishments(found) || policy.none;
   else if (intent === "none") facts = policy.none;
@@ -354,6 +398,10 @@ export async function groundedLiveReply(input: {
     facts = [
       "Réponds simplement à la salutation, sans reprendre un ancien sujet ni inventer une demande.",
     ].join("\n\n");
+  }
+
+  if (bookingFacts && (asksBookingStatus || (intent !== "action" && intent !== "greeting"))) {
+    facts = [bookingFacts, facts].filter(Boolean).join("\n\n");
   }
 
   if (action) {

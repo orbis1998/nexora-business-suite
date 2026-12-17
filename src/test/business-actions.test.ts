@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractDate,
   extractGuests,
+  extractNotes,
   extractOrderMode,
   extractOrderedItems,
   extractTime,
@@ -66,5 +67,10 @@ describe("business action extractors", () => {
     expect(extractOrderedItems("je commande le plat", offers)).toEqual([
       { menu_item_id: "combo", quantity: 1 },
     ]);
+  });
+
+  it("extracts occasion notes for the establishment", () => {
+    expect(extractNotes("Table pour 4 demain 19h pour un anniversaire")).toContain("anniversaire");
+    expect(extractNotes("Réservation mariage le 20")).toContain("mariage");
   });
 });

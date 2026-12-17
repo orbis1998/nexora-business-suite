@@ -47,6 +47,9 @@ export type ReservationRow = {
   detail: string;
   moment: string;
   created_at: string;
+  customer_phone?: string;
+  customer_wa_id?: string;
+  notes?: string;
 };
 
 export type OrderRow = {

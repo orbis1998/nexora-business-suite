@@ -22,8 +22,11 @@ describe("central WhatsApp live integration", () => {
         return Response.json(duplicate ? null : "conversation");
       }
       if (path.endsWith("central_assistant_context")) return Response.json(settings);
+      if (path.endsWith("claim_whatsapp_outbound")) return Response.json([]);
+      if (path.endsWith("finish_whatsapp_outbound")) return Response.json(null);
       if (path.endsWith("/whatsapp/reply")) return Response.json(reply);
       if (path.endsWith("/whatsapp/status")) return Response.json({ text: true, voice: true, catalog: true });
+      if (path.endsWith("/whatsapp/call-secret")) return Response.json({});
       expect(JSON.parse(String(init?.body))).toMatchObject({ p_message_id: "transport-id", p_input: 2 });
       return Response.json(null);
     });
@@ -59,6 +62,8 @@ describe("central WhatsApp live integration", () => {
       if (path.endsWith("/central_assistant_context")) return Response.json({ enabled: true, daily_limit: null, tokens_used: 0 });
       if (path.endsWith("/central_receive_text")) return Response.json("conversation");
       if (path.endsWith("/central_finish_text")) return Response.json(null);
+      if (path.endsWith("/claim_whatsapp_outbound")) return Response.json([]);
+      if (path.endsWith("/finish_whatsapp_outbound")) return Response.json(null);
       if (String(url) === `${central}:8788/health`) throw new TypeError("ECONNREFUSED");
       if (path === "/health") return Response.json({ ok: true, service: "nexora-ai-engine" });
       if (path === "/whatsapp/status") return Response.json({ text: true, voice: true, catalog: true, revision: "1234abcd" });
@@ -90,9 +95,12 @@ describe("central WhatsApp live integration", () => {
     await vi.waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith(message.from, "Bonjour"));
     const urls = http.mock.calls.map(([url]) => String(url));
     expect(urls.filter((url) => url.endsWith("central_receive_text"))).toHaveLength(1);
-    expect(urls.filter((url) => url.includes("/whatsapp/")).sort()).toEqual([
-      `${central}:8080/whatsapp/call-secret`, `${central}:8080/whatsapp/reply`, `${central}:8080/whatsapp/status`,
-    ]);
+    const whatsapp = urls.filter((url) => url.includes("/whatsapp/"));
+    expect(whatsapp.filter((url) => url.endsWith("/whatsapp/status"))).toEqual([`${central}:8080/whatsapp/status`]);
+    expect(whatsapp.filter((url) => url.endsWith("/whatsapp/reply"))).toEqual([`${central}:8080/whatsapp/reply`]);
+    // Startup readiness probe + incoming call both hit call-secret.
+    expect(whatsapp.filter((url) => url.endsWith("/whatsapp/call-secret")).length).toBeGreaterThanOrEqual(1);
+    expect(whatsapp.every((url) => url.startsWith(`${central}:8080/whatsapp/`))).toBe(true);
     for (const [url, init] of http.mock.calls) {
       if (String(url).endsWith("/health")) {
         expect(init?.headers).toBeUndefined();

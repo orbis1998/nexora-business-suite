@@ -33,6 +33,7 @@ export type LiveContext = {
   daily_limit: number | null;
   tokens_used: number;
   actions_enabled?: boolean;
+  customer_bookings?: Record<string, unknown>[] | null;
 };
 export type LiveReply = { configured: boolean; text: string; model: string | null; usage: { input_tokens: number; output_tokens: number } | null; action?: ChannelActionPlan | null };
 export type VoiceNoteReply = LiveReply & { transcript?: string; audio?: string | null };
@@ -141,6 +142,10 @@ export async function attachLiveAssistant(
     }
   }
   const sql = <T>(fn: string, body: object) => request<T>(supabase, `/rest/v1/rpc/${fn}`, { apikey: key, Authorization: `Bearer ${key}` }, { p_session_id: sessionId, ...body }, 10_000);
+  function phoneFromChat(chat: string) {
+    const local = chat.split("@")[0] ?? "";
+    return /^\d{8,15}$/.test(local) ? local : "";
+  }
   async function executeAction(action: ChannelActionPlan, messageId: string, chat: string) {
     assertAllowedTool(action.name);
     if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(action.business_id)) throw new Error("action-invalid");
@@ -153,6 +158,9 @@ export async function attachLiveAssistant(
         p_business_id: action.business_id,
         p_idempotency_key: idempotencyKey,
         ...action.params,
+        ...(action.name === "create_table_reservation_channel" || action.name === "create_food_order_channel"
+          ? { p_customer_wa_id: chat, p_customer_phone: phoneFromChat(chat) }
+          : {}),
       }),
       signal: AbortSignal.timeout(10_000),
       redirect: "error",
@@ -184,6 +192,7 @@ export async function attachLiveAssistant(
       previous: ctx.previous_reply ?? "",
       snippet: Array.isArray(ctx.conversation_snippet) ? ctx.conversation_snippet : [],
       allow_actions: ctx.actions_enabled === true,
+      customer_bookings: Array.isArray(ctx.customer_bookings) ? ctx.customer_bookings : [],
     }, 205_000),
     callSecret: () => ai("/whatsapp/call-secret", {}, 15_000),
     voiceNote: (audio, ctx) => ai("/whatsapp/voice-note", {
@@ -191,6 +200,7 @@ export async function attachLiveAssistant(
       instructions: ctx.instructions,
       previous: ctx.previous_reply ?? "",
       snippet: Array.isArray(ctx.conversation_snippet) ? ctx.conversation_snippet : [],
+      customer_bookings: Array.isArray(ctx.customer_bookings) ? ctx.customer_bookings : [],
     }, 205_000),
     finish: (conversation, id, reply) => sql("central_finish_text", {
       p_conversation_id: conversation, p_message_id: id, p_body: reply.text, p_model: reply.model,
@@ -385,6 +395,45 @@ export async function attachLiveAssistant(
   } catch { console.warn("openwa:event-listener-unavailable"); }
   console.log("openwa:text-listener-ready sdk=5.15.2");
   startHeartbeat(client);
+  async function flushOutbound() {
+    try {
+      const jobs = await sql<{ id: string; chat: string; body: string; attempts: number }[] | null>(
+        "claim_whatsapp_outbound",
+        { p_limit: 10 },
+      );
+      if (!Array.isArray(jobs) || jobs.length === 0) return;
+      for (const job of jobs) {
+        const chat = normalizeDirectChat(job.chat);
+        if (!chat || !job.body?.trim()) {
+          await sql("finish_whatsapp_outbound", {
+            p_id: job.id, p_ok: false, p_error: "invalid-chat-or-body",
+          }).catch(() => undefined);
+          continue;
+        }
+        try {
+          const result = await client.sendText(chat, job.body.slice(0, 4000));
+          const ok = result === true || (typeof result === "string" && result.trim().length > 0);
+          await sql("finish_whatsapp_outbound", {
+            p_id: job.id, p_ok: ok, p_error: ok ? null : "send-not-confirmed",
+          });
+          if (ok) console.info(`openwa:outbound-sent kind-job attempts=${job.attempts}`);
+          else console.warn("openwa:outbound-send-not-confirmed");
+        } catch (error) {
+          await sql("finish_whatsapp_outbound", {
+            p_id: job.id,
+            p_ok: false,
+            p_error: error instanceof Error ? error.message.slice(0, 200) : "send-failed",
+          }).catch(() => undefined);
+          console.warn(`openwa:outbound-send-failed ${safeCode((error as { code?: unknown } | null)?.code)}`);
+        }
+      }
+    } catch (error) {
+      console.warn(`openwa:outbound-claim-failed ${safeStage(error)}`);
+    }
+  }
+  const outboundTimer = setInterval(() => void flushOutbound(), 4_000);
+  outboundTimer.unref?.();
+  void flushOutbound();
   void backend.context().then((ctx) => {
     console.info(`openwa:assistant-context ${canAnswer(ctx) ? "enabled" : assistantPauseReason(ctx)}`);
   }).catch((error: unknown) => console.warn(`openwa:assistant-context-failed ${safeStage(error)}`));
@@ -422,7 +471,7 @@ export function assistantPauseReason(ctx: LiveContext | null) {
 
 export function safeStage(error: unknown) {
   const message = error instanceof Error ? error.message : "";
-  return /^\/(?:rest\/v1\/rpc\/central_[a-z_]+|whatsapp\/[a-z-]+) (?:HTTP [0-9]{3}|timeout|invalid-response|network:[A-Z_a-z]+)$/.test(message) ? message : "unknown";
+  return /^\/(?:rest\/v1\/rpc\/(?:central_[a-z_]+|claim_whatsapp_outbound|finish_whatsapp_outbound)|whatsapp\/[a-z-]+) (?:HTTP [0-9]{3}|timeout|invalid-response|network:[A-Z_a-z]+)$/.test(message) ? message : "unknown";
 }
 
 function safeMsgType(value: unknown) {
