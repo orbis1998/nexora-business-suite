@@ -394,7 +394,6 @@ export async function attachLiveAssistant(
           });
           if (token && appUrl) {
             generatedFormUrl = `${appUrl}/r/${token}`;
-            outboundText = `${outboundText.trim()}\n\n👉 Ouvrir le formulaire : ${generatedFormUrl}`;
           } else if (token && !appUrl) {
             console.warn("openwa:form-url-missing-public-app-url");
           }
@@ -413,8 +412,46 @@ export async function attachLiveAssistant(
           const businesses = !voiceNote && Array.isArray(reply.businesses) ? reply.businesses : [];
           const interactiveMode = reply.interactive_mode ?? (businesses.length > 0 ? "discover" : "none");
           const mediaItems = !voiceNote && Array.isArray(reply.media) ? reply.media.slice(0, 6) : [];
+          const convKey = (conversation || "nx").replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || "nx";
 
-          if (!audioOut && interactiveMode === "media_carousel" && mediaItems.length > 0 && client.sendInteractive) {
+          async function trySendInteractive(doc: ReturnType<typeof renderInteractive>, label: string): Promise<string | boolean> {
+            if (!client.sendInteractive || doc.mode !== "interactive") return false;
+            try {
+              const res = await client.sendInteractive(chat, doc.content);
+              if (res) {
+                console.info(`openwa:interactive-accepted label=${label} type=${doc.content.type}`);
+                return res;
+              }
+              console.warn(`openwa:interactive-empty label=${label} type=${doc.content.type}`);
+              return false;
+            } catch (err) {
+              const msg = err instanceof Error ? err.message.replace(/\s+/g, " ").slice(0, 180) : "error";
+              console.warn(`openwa:interactive-rejected label=${label} type=${doc.content.type} reason=${msg}`);
+              return false;
+            }
+          }
+
+          if (!audioOut && interactiveMode === "form") {
+            const cat = reply.form_category || "restaurant";
+            const formBody = generatedFormUrl
+              ? `${outboundText.trim()}\n\n👉 Formulaire complet : ${generatedFormUrl}`
+              : outboundText.trim();
+            if (client.sendInteractive) {
+              const questions = buildCategoryFormQuestions(cat);
+              const renderedForm = renderInteractive({
+                kind: "form",
+                conversationId: convKey,
+                body: formBody.slice(0, 1000),
+                questions,
+              });
+              result = await trySendInteractive(renderedForm, "booking-form");
+            }
+            if (!result) {
+              outboundText = generatedFormUrl
+                ? formBody
+                : `${outboundText.trim()}\n\nIndiquez en un seul message : votre nom, la date, l’heure et le nombre de personnes.`;
+            }
+          } else if (!audioOut && interactiveMode === "media_carousel" && mediaItems.length > 0 && client.sendInteractive) {
             const imageEntries = mediaItems.filter((item) => item.media_type !== "video");
             const signedImages = (await Promise.all(imageEntries.map(async (item) => ({
               caption: item.caption || businesses[0]?.name || "Photo",
@@ -423,101 +460,84 @@ export async function attachLiveAssistant(
               Boolean(entry.url && /^https:\/\/.+/i.test(entry.url)),
             );
             if (signedImages.length >= 2) {
-              try {
-                const rendered = renderInteractive({
+              const rendered = renderInteractive({
+                kind: "carousel",
+                conversationId: convKey,
+                body: outboundText.slice(0, 1000),
+                cards: signedImages.slice(0, 5).map((img, idx) => ({
+                  body: img.caption.slice(0, 200),
+                  imageUrl: img.url,
+                  choices: [{ key: `bm${idx}`, label: "Réserver" }],
+                })),
+              });
+              result = await trySendInteractive(rendered, "media-carousel");
+              if (result) imagesSentInCarousel = true;
+            }
+            if (!result && businesses[0]) {
+              const renderedBtn = renderInteractive({
+                kind: "buttons",
+                conversationId: convKey,
+                body: outboundText.slice(0, 1000),
+                choices: [{ key: `bk${businesses[0].id.slice(0, 6)}`, label: "Réserver" }],
+              });
+              result = await trySendInteractive(renderedBtn, "media-fallback-btn");
+            }
+          } else if (!audioOut && interactiveMode !== "none" && businesses.length > 0 && client.sendInteractive) {
+            if (businesses.length === 1 && businesses[0]) {
+              const b = businesses[0];
+              const choices = interactiveMode === "details"
+                ? [
+                    { key: `bk${b.id.slice(0, 6)}`, label: "Réserver" },
+                    { key: `md${b.id.slice(0, 6)}`, label: "Voir les photos" },
+                  ]
+                : [
+                    { key: `bk${b.id.slice(0, 6)}`, label: "Réserver" },
+                    { key: `md${b.id.slice(0, 6)}`, label: "Voir les photos" },
+                  ];
+              const rendered = renderInteractive({
+                kind: "buttons",
+                conversationId: convKey,
+                body: outboundText.slice(0, 1000),
+                choices,
+              });
+              result = await trySendInteractive(rendered, "single-business-buttons");
+            } else if (businesses.length > 1) {
+              const signedCards = (await Promise.all(businesses.slice(0, 5).map(async (b) => {
+                const imageUrl = b.cover_path ? await signStoragePath(b.cover_path) : null;
+                return { business: b, imageUrl };
+              }))).filter((entry): entry is { business: typeof businesses[number]; imageUrl: string } =>
+                Boolean(entry.imageUrl && /^https:\/\/.+/i.test(entry.imageUrl)),
+              );
+              if (signedCards.length >= 2) {
+                const renderedCarousel = renderInteractive({
                   kind: "carousel",
-                  conversationId: conversation || "nexora",
+                  conversationId: convKey,
                   body: outboundText.slice(0, 1000),
-                  cards: signedImages.map((img, idx) => ({
-                    body: img.caption.slice(0, 200),
-                    imageUrl: img.url,
-                    choices: [{ key: `bookimg${idx}`, label: "Réserver" }],
+                  cards: signedCards.map(({ business: b, imageUrl }) => ({
+                    body: `${b.name}${b.commune || b.city ? ` · ${b.commune || b.city}` : ""}`.slice(0, 200),
+                    imageUrl,
+                    choices: [{ key: `ch${b.id.slice(0, 6)}`, label: "Choisir" }],
                   })),
                 });
-                if (rendered.mode === "interactive") {
-                  result = await client.sendInteractive(chat, rendered.content);
-                  if (result) {
-                    imagesSentInCarousel = true;
-                    console.info(`openwa:interactive-accepted type=carousel count=${signedImages.length}`);
-                  }
-                }
-              } catch {
-                console.warn("openwa:media-carousel-fallback");
-                result = false;
+                result = await trySendInteractive(renderedCarousel, "discover-carousel");
               }
-            }
-          } else if (!audioOut && interactiveMode !== "form" && interactiveMode !== "none" && businesses.length > 0 && client.sendInteractive) {
-            try {
-              let rendered: ReturnType<typeof renderInteractive> | null = null;
-              if (businesses.length === 1 && businesses[0]) {
-                const b = businesses[0];
-                const choices = interactiveMode === "details"
-                  ? [
-                      { key: `book${b.id.slice(0, 8)}`, label: "Réserver" },
-                      { key: `media${b.id.slice(0, 8)}`, label: "Voir les photos" },
-                    ]
-                  : [
-                      { key: `book${b.id.slice(0, 8)}`, label: "Réserver" },
-                      { key: `media${b.id.slice(0, 8)}`, label: "Voir les photos" },
-                      { key: `info${b.id.slice(0, 8)}`, label: "Menu & tarifs" },
-                    ];
-                rendered = renderInteractive({
-                  kind: "buttons",
-                  conversationId: conversation || "nexora",
+              if (!result) {
+                const renderedList = renderInteractive({
+                  kind: "list",
+                  conversationId: convKey,
                   body: outboundText.slice(0, 1000),
-                  choices,
+                  buttonLabel: "Voir les établissements",
+                  rows: businesses.slice(0, 6).map((b, idx) => ({
+                    key: `ls${idx}${b.id.slice(0, 4)}`,
+                    title: b.name.slice(0, 24),
+                    description: [b.category, b.commune || b.city].filter(Boolean).join(" · ").slice(0, 72),
+                  })),
                 });
-              } else if (businesses.length > 1) {
-                const signedCards = (await Promise.all(businesses.slice(0, 6).map(async (b) => {
-                  const imageUrl = b.cover_path ? await signStoragePath(b.cover_path) : null;
-                  return { business: b, imageUrl };
-                }))).filter((entry): entry is { business: typeof businesses[number]; imageUrl: string } =>
-                  Boolean(entry.imageUrl && /^https:\/\/.+/i.test(entry.imageUrl)),
-                );
-                if (signedCards.length >= 2) {
-                  rendered = renderInteractive({
-                    kind: "carousel",
-                    conversationId: conversation || "nexora",
-                    body: outboundText.slice(0, 1000),
-                    cards: signedCards.map(({ business: b, imageUrl }) => ({
-                      body: `${b.name}${b.commune || b.city ? ` · ${b.commune || b.city}` : ""}`,
-                      imageUrl,
-                      choices: [
-                        { key: `book${b.id.slice(0, 8)}`, label: "Réserver" },
-                        { key: `media${b.id.slice(0, 8)}`, label: "Voir les photos" },
-                      ],
-                    })),
-                  });
-                } else {
-                  rendered = renderInteractive({
-                    kind: "list",
-                    conversationId: conversation || "nexora",
-                    body: outboundText.slice(0, 1000),
-                    buttonLabel: "Voir les établissements",
-                    rows: businesses.slice(0, 6).map((b) => ({
-                      key: b.id,
-                      title: b.name.slice(0, 24),
-                      description: [b.category, b.commune || b.city].filter(Boolean).join(" · ").slice(0, 72),
-                    })),
-                  });
-                }
+                result = await trySendInteractive(renderedList, "discover-list");
               }
-              if (rendered && rendered.mode === "interactive") {
-                result = await client.sendInteractive(chat, rendered.content);
-                if (result) console.info(`openwa:interactive-accepted type=${rendered.content.type}`);
-              }
-            } catch {
-              console.warn("openwa:interactive-fallback-text");
-              result = false;
             }
           }
           if (!result) {
-            if (!audioOut && !generatedFormUrl && interactiveMode !== "form" && businesses.length > 0 && appUrl) {
-              const links = businesses.slice(0, 4).map((b) => `• ${b.name} : ${appUrl}/etablissement/${b.id}`).join("\n");
-              if (links && !outboundText.includes("/etablissement/")) {
-                outboundText = `${outboundText.trim()}\n\n${links}`;
-              }
-            }
             result = audioOut && client.sendPtt
               ? await client.sendPtt(chat, audioOut)
               : await client.sendText(chat, outboundText.slice(0, 4000));
@@ -760,4 +780,67 @@ export function extractIncomingText(incoming: Incoming): string {
     }
   }
   return "";
+}
+
+function buildCategoryFormQuestions(category: string) {
+  if (category === "hotel" || category === "apartment") {
+    return [
+      {
+        key: "stay",
+        label: "Durée du séjour",
+        select: "singleSelect" as const,
+        options: [
+          { key: "n1", label: "1 nuit" },
+          { key: "n2", label: "2 à 3 nuits" },
+          { key: "n4", label: "4 nuits ou plus" },
+        ],
+      },
+      {
+        key: "guests",
+        label: "Nombre de personnes",
+        select: "singleSelect" as const,
+        options: [
+          { key: "g1", label: "1 personne" },
+          { key: "g2", label: "2 personnes" },
+          { key: "g3", label: "3 personnes ou plus" },
+        ],
+      },
+    ];
+  }
+  if (category === "beauty") {
+    return [
+      {
+        key: "slot",
+        label: "Créneau souhaité",
+        select: "singleSelect" as const,
+        options: [
+          { key: "am", label: "Matin" },
+          { key: "pm", label: "Après-midi" },
+          { key: "ev", label: "Fin de journée" },
+        ],
+      },
+    ];
+  }
+  return [
+    {
+      key: "service",
+      label: "Moment souhaité",
+      select: "singleSelect" as const,
+      options: [
+        { key: "lunch", label: "Déjeuner" },
+        { key: "dinner", label: "Dîner" },
+        { key: "takeaway", label: "Commande à emporter" },
+      ],
+    },
+    {
+      key: "guests",
+      label: "Nombre de personnes",
+      select: "singleSelect" as const,
+      options: [
+        { key: "g2", label: "1 à 2 personnes" },
+        { key: "g4", label: "3 à 4 personnes" },
+        { key: "g6", label: "5 personnes ou plus" },
+      ],
+    },
+  ];
 }
