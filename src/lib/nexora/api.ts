@@ -339,23 +339,24 @@ export async function fetchRestaurant(businessId: string) {
   const supabase = client();
   const [tables, menu, reservations, orders] = await Promise.all([
     rows(supabase.from("restaurant_tables").select("id, name, capacity, zone, state").eq("business_id", businessId).order("name")),
-    rows(supabase.from("menu_items").select("id, name, category, price_cents, available").eq("business_id", businessId).order("name")),
+    rows(supabase.from("menu_items").select("id, name, category, description, image_path, price_cents, available").eq("business_id", businessId).order("name")),
     rows(
       supabase
         .from("table_reservations")
-        .select("id, customer_name, reserved_on, reserved_at, guests, status, customer_phone, customer_wa_id, notes, restaurant_tables(name)")
+        .select("id, customer_name, reserved_on, reserved_at, guests, status, customer_phone, customer_wa_id, notes, custom_answers, restaurant_tables(name)")
         .eq("business_id", businessId)
         .order("reserved_on", { ascending: false }),
     ),
-    rows(supabase.from("food_orders").select("id, ref, customer_name, mode, total_cents, status, customer_phone, customer_wa_id, notes").eq("business_id", businessId).order("created_at", { ascending: false })),
+    rows(supabase.from("food_orders").select("id, ref, customer_name, mode, total_cents, status, customer_phone, customer_wa_id, notes, custom_answers").eq("business_id", businessId).order("created_at", { ascending: false })),
   ]);
   return { tables, menu, reservations, orders };
 }
 
 export async function fetchHotel(businessId: string) {
   const supabase = client();
-  const [rooms, stays, notes] = await Promise.all([
-    rows(supabase.from("room_types").select("id, name, nightly_cents, inventory, amenities, published").eq("business_id", businessId).order("name")),
+  const [rooms, spaces, stays, spaceBookings, notes] = await Promise.all([
+    rows(supabase.from("room_types").select("id, name, description, image_path, nightly_cents, inventory, capacity, beds, amenities, conditions, published").eq("business_id", businessId).order("name")),
+    rows(supabase.from("hotel_spaces").select("id, name, space_type, description, image_path, price_cents, price_unit, capacity, amenities, conditions, published").eq("business_id", businessId).order("name")).catch(() => []),
     rows(
       supabase
         .from("hotel_stays")
@@ -363,9 +364,16 @@ export async function fetchHotel(businessId: string) {
         .eq("business_id", businessId)
         .order("arrival", { ascending: false }),
     ),
+    rows(
+      supabase
+        .from("space_bookings")
+        .select("id, reference, customer_name, event_date, start_time, guests, status, hotel_spaces(name)")
+        .eq("business_id", businessId)
+        .order("event_date", { ascending: false }),
+    ).catch(() => []),
     rows(supabase.from("business_notes").select("id, kind, title, body").eq("business_id", businessId).eq("kind", "cancellation").order("created_at")),
   ]);
-  return { rooms, stays, notes };
+  return { rooms, spaces, stays, spaceBookings, notes };
 }
 
 export async function fetchApartments(businessId: string) {
@@ -374,7 +382,7 @@ export async function fetchApartments(businessId: string) {
     rows(
       supabase
         .from("listings")
-        .select("id, name, bedrooms, capacity, nightly_cents, weekly_cents, deposit_cents, published")
+        .select("id, name, description, image_path, bedrooms, bathrooms, capacity, nightly_cents, weekly_cents, deposit_cents, amenities, conditions, published")
         .eq("business_id", businessId)
         .order("name"),
     ),
@@ -393,7 +401,7 @@ export async function fetchApartments(businessId: string) {
 export async function fetchBeauty(businessId: string) {
   const supabase = client();
   const [services, staff, appointments] = await Promise.all([
-    rows(supabase.from("beauty_services").select("id, name, category, duration_minutes, price_cents, active").eq("business_id", businessId).order("name")),
+    rows(supabase.from("beauty_services").select("id, name, category, description, image_path, duration_minutes, price_cents, max_price_cents, active").eq("business_id", businessId).order("name")),
     rows(supabase.from("staff_members").select("id, name, specialty, hours_text, active").eq("business_id", businessId).order("name")),
     rows(
       supabase

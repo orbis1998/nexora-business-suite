@@ -67,6 +67,7 @@ export type ReservationRow = {
   table_zone?: string;
   city?: string;
   category?: string;
+  custom_answers?: Record<string, unknown>;
 };
 
 export type ReservationListFilters = {

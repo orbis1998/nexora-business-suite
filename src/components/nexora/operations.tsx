@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
+import { FormBuilderPanel } from "@/components/nexora/form-builder";
 import { FormCustomizationPanel } from "@/components/nexora/form-config-panel";
 import { Panel, StatusPill, fieldClass } from "@/components/nexora/ui";
 import { Button } from "@/components/ui/button";
@@ -130,7 +131,7 @@ const orderFlow: Record<string, string[]> = {
   ready: ["delivered", "cancelled"],
 };
 
-type OfferTable = "menu_items" | "room_types" | "listings" | "beauty_services";
+type OfferTable = "menu_items" | "room_types" | "hotel_spaces" | "listings" | "beauty_services";
 
 function EditOfferDialog({
   businessId,
@@ -165,6 +166,14 @@ function EditOfferDialog({
       } else if (table === "room_types") {
         patch["nightly_cents"] = dollarsToCents(valueOf(form, "price"));
         patch["inventory"] = Number(valueOf(form, "inventory"));
+        patch["capacity"] = Number(valueOf(form, "capacity") || "2");
+        patch["beds"] = valueOf(form, "beds");
+        patch["conditions"] = valueOf(form, "conditions");
+      } else if (table === "hotel_spaces") {
+        patch["space_type"] = valueOf(form, "space_type") || "conference";
+        patch["price_cents"] = dollarsToCents(valueOf(form, "price"));
+        patch["capacity"] = Number(valueOf(form, "capacity") || "20");
+        patch["conditions"] = valueOf(form, "conditions");
       } else if (table === "listings") {
         patch["bedrooms"] = Number(valueOf(form, "bedrooms") || "1");
         patch["capacity"] = Number(valueOf(form, "capacity"));
@@ -199,8 +208,8 @@ function EditOfferDialog({
             {table === "menu_items" || table === "beauty_services" ? (
               <Field label="Catégorie"><input name="category" defaultValue={text(row, "category")} className={fieldClass} /></Field>
             ) : null}
-            {table === "menu_items" || table === "room_types" || table === "beauty_services" ? (
-              <Field label={table === "room_types" ? "Tarif / nuit USD" : "Prix USD"}>
+            {table === "menu_items" || table === "room_types" || table === "hotel_spaces" || table === "beauty_services" ? (
+              <Field label={table === "room_types" ? "Tarif / nuit USD" : table === "hotel_spaces" ? "Tarif / jour USD" : "Prix USD"}>
                 <input
                   name="price"
                   type="number"
@@ -213,7 +222,31 @@ function EditOfferDialog({
               </Field>
             ) : null}
             {table === "room_types" ? (
-              <Field label="Inventaire"><input name="inventory" type="number" min="1" required defaultValue={text(row, "inventory")} className={fieldClass} /></Field>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Inventaire"><input name="inventory" type="number" min="1" required defaultValue={text(row, "inventory")} className={fieldClass} /></Field>
+                <Field label="Capacité (pers.)"><input name="capacity" type="number" min="1" defaultValue={text(row, "capacity") || "2"} className={fieldClass} /></Field>
+                <Field label="Lits"><input name="beds" defaultValue={text(row, "beds")} placeholder="1 lit King" className={fieldClass} /></Field>
+                <div className="sm:col-span-3">
+                  <Field label="Conditions particulières"><input name="conditions" defaultValue={text(row, "conditions")} className={fieldClass} /></Field>
+                </div>
+              </div>
+            ) : null}
+            {table === "hotel_spaces" ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Type d'espace">
+                  <select name="space_type" defaultValue={text(row, "space_type") || "conference"} className={fieldClass}>
+                    <option value="conference">Salle de conférence</option>
+                    <option value="reception">Salle de réception</option>
+                    <option value="event">Espace événementiel</option>
+                    <option value="restaurant">Restaurant / Salon privé</option>
+                    <option value="pool">Piscine / Espace privatif</option>
+                  </select>
+                </Field>
+                <Field label="Capacité (pers.)"><input name="capacity" type="number" min="1" defaultValue={text(row, "capacity") || "20"} className={fieldClass} /></Field>
+                <div className="sm:col-span-2">
+                  <Field label="Conditions particulières"><input name="conditions" defaultValue={text(row, "conditions")} className={fieldClass} /></Field>
+                </div>
+              </div>
             ) : null}
             {table === "beauty_services" ? (
               <Field label="Durée (min)"><input name="duration" type="number" min="1" required defaultValue={text(row, "duration_minutes")} className={fieldClass} /></Field>
@@ -245,6 +278,7 @@ function EditOfferDialog({
 export function BusinessWorkspace({ businessId, category, timezone }: { businessId: string; category: Category; timezone: string }) {
   return (
     <div className="grid gap-6">
+      <FormBuilderPanel businessId={businessId} category={category} />
       <FormCustomizationPanel businessId={businessId} category={category} />
       {category === "restaurant" ? <RestaurantWorkspace businessId={businessId} /> : null}
       {category === "hotel" ? <HotelWorkspace businessId={businessId} /> : null}
@@ -415,16 +449,21 @@ function RestaurantWorkspace({ businessId }: { businessId: string }) {
 
 function HotelWorkspace({ businessId }: { businessId: string }) {
   const [rooms, setRooms] = useState<RecordRow[]>([]);
+  const [spaces, setSpaces] = useState<RecordRow[]>([]);
   const [stays, setStays] = useState<RecordRow[]>([]);
+  const [spaceBookings, setSpaceBookings] = useState<RecordRow[]>([]);
   const [notes, setNotes] = useState<RecordRow[]>([]);
   const [editingRoom, setEditingRoom] = useState<RecordRow | null>(null);
+  const [editingSpace, setEditingSpace] = useState<RecordRow | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function reload() {
     try {
       const data = await fetchHotel(businessId);
       setRooms(data.rooms as RecordRow[]);
+      setSpaces((data.spaces ?? []) as RecordRow[]);
       setStays(data.stays as RecordRow[]);
+      setSpaceBookings((data.spaceBookings ?? []) as RecordRow[]);
       setNotes(data.notes as RecordRow[]);
       setError(null);
     } catch (caught) {
@@ -439,16 +478,18 @@ function HotelWorkspace({ businessId }: { businessId: string }) {
     <div className="grid gap-6">
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       <Panel>
-        <h2 className="font-semibold">Types de chambres (avec photos pour le carrousel)</h2>
+        <h2 className="font-semibold">Catégorie 1 — Chambres (avec photos pour le carrousel)</h2>
+        <p className="mb-3 text-sm text-muted-foreground">Standard, Supérieure, Deluxe, Suite… Présentées séparément des espaces événementiels.</p>
         <Table
-          headers={["Type & détail", "Tarif / nuit", "Inventaire", "Photo", "Publié"]}
+          headers={["Chambre & détail", "Tarif / nuit", "Capacité / Inventaire", "Photo", "Actions"]}
           rows={rooms.map((row) => [
             <div key={`${row.id}-room`}>
               <div className="font-medium">{text(row, "name")}</div>
               {text(row, "description") ? <div className="text-xs text-muted-foreground">{text(row, "description")}</div> : null}
+              {text(row, "beds") ? <div className="text-xs text-muted-foreground">Lits : {text(row, "beds")}</div> : null}
             </div>,
             formatMoney(cents(row, "nightly_cents")),
-            text(row, "inventory"),
+            `${text(row, "capacity") || "2"} pers. · ${text(row, "inventory")} unité(s)`,
             text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
             <div key={row.id} className="flex items-center gap-3">
               <button type="button" className="text-xs font-medium text-primary underline" onClick={() => setEditingRoom(row)}>Modifier</button>
@@ -463,14 +504,78 @@ function HotelWorkspace({ businessId }: { businessId: string }) {
           <Field label="Type de chambre"><input name="name" required className={fieldClass} placeholder="Suite VIP, Chambre Deluxe…" /></Field>
           <Field label="Tarif / nuit USD"><input name="price" type="number" min="0" step="0.01" required className={fieldClass} /></Field>
           <Field label="Inventaire"><input name="inventory" type="number" min="1" required className={fieldClass} /></Field>
-          <Field label="Description / Équipements"><input name="description" className={fieldClass} placeholder="Lit king, climatisation, petit-déjeuner…" /></Field>
+          <Field label="Capacité (pers.)"><input name="capacity" type="number" min="1" defaultValue="2" className={fieldClass} /></Field>
+          <Field label="Lits"><input name="beds" className={fieldClass} placeholder="1 lit King, 2 lits jumeaux…" /></Field>
+          <Field label="Description / Équipements"><input name="description" className={fieldClass} placeholder="Climatisation, Wi-Fi, petit-déjeuner…" /></Field>
+          <Field label="Conditions particulières"><input name="conditions" className={fieldClass} placeholder="Check-in 14h, annulation 24h…" /></Field>
           <Field label="Photo de la chambre"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
           <Button type="submit" className="self-end">Ajouter la chambre</Button>
         </form>
         <EditOfferDialog businessId={businessId} table="room_types" row={editingRoom} onClose={() => setEditingRoom(null)} reload={reload} />
       </Panel>
+
+      <Panel>
+        <h2 className="font-semibold">Catégorie 2 — Espaces & services réservables (Salles, Conférences, Événements)</h2>
+        <p className="mb-3 text-sm text-muted-foreground">Salle de conférence, salle de réception, espace événementiel, piscine privative… Distincts des chambres dans le carrousel NEXORA.</p>
+        <Table
+          headers={["Espace & détail", "Type", "Tarif", "Capacité", "Photo", "Actions"]}
+          rows={spaces.map((row) => [
+            <div key={`${row.id}-space`}>
+              <div className="font-medium">{text(row, "name")}</div>
+              {text(row, "description") ? <div className="text-xs text-muted-foreground">{text(row, "description")}</div> : null}
+            </div>,
+            text(row, "space_type") || "conference",
+            formatMoney(cents(row, "price_cents")),
+            `${text(row, "capacity") || "20"} pers.`,
+            text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
+            <div key={row.id} className="flex items-center gap-3">
+              <button type="button" className="text-xs font-medium text-primary underline" onClick={() => setEditingSpace(row)}>Modifier</button>
+              <button type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("hotel_spaces", row.id, { published: text(row, "published") !== "true" }), "Espace mis à jour", reload)}>
+                {text(row, "published") === "true" ? "Masquer" : "Publier"}
+              </button>
+              <button type="button" className="text-xs text-destructive" onClick={() => void run(() => removeRow("hotel_spaces", row.id), "Espace supprimé", reload)}>Supprimer</button>
+            </div>,
+          ])}
+        />
+        <form className="mt-4 grid gap-3 sm:grid-cols-3" onSubmit={(event) => submitHotelSpace(event, businessId, reload)}>
+          <Field label="Nom de l'espace"><input name="name" required className={fieldClass} placeholder="Salle Congo, Piscine privative…" /></Field>
+          <Field label="Type d'espace">
+            <select name="space_type" className={fieldClass} defaultValue="conference">
+              <option value="conference">Salle de conférence</option>
+              <option value="reception">Salle de réception</option>
+              <option value="event">Espace événementiel</option>
+              <option value="restaurant">Restaurant / Salon privé</option>
+              <option value="pool">Piscine / Espace privatif</option>
+            </select>
+          </Field>
+          <Field label="Tarif USD"><input name="price" type="number" min="0" step="0.01" required className={fieldClass} /></Field>
+          <Field label="Capacité (pers.)"><input name="capacity" type="number" min="1" defaultValue="30" required className={fieldClass} /></Field>
+          <Field label="Description / Équipements"><input name="description" className={fieldClass} placeholder="Projecteur, sono, climatisation, traiteur…" /></Field>
+          <Field label="Photo de l'espace"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
+          <Button type="submit" className="self-end">Ajouter l’espace</Button>
+        </form>
+        <EditOfferDialog businessId={businessId} table="hotel_spaces" row={editingSpace} onClose={() => setEditingSpace(null)} reload={reload} />
+      </Panel>
+
+      {spaceBookings.length > 0 ? (
+        <Panel>
+          <h2 className="font-semibold">Demandes d’espaces & salles</h2>
+          <Table
+            headers={["Réf.", "Client", "Espace", "Date", "Participants", "Statut"]}
+            rows={spaceBookings.map((row) => [
+              text(row, "reference"),
+              text(row, "customer_name"),
+              relatedName(row, "hotel_spaces"),
+              `${text(row, "event_date")} ${text(row, "start_time").slice(0, 5)}`.trim(),
+              text(row, "guests"),
+              <StatusButtons key={row.id} status={text(row, "status")} options={reservationFlow[text(row, "status")] ?? []} labels={bookingLabels} onPick={(status) => void run(() => callRpc("set_space_booking_status", { p_id: row.id, p_status: status }), "Statut mis à jour", reload)} />,
+            ])}
+          />
+        </Panel>
+      ) : null}
+
       <StayPanel
-        title="Séjours"
+        title="Séjours chambres"
         stays={stays}
         options={rooms.filter((room) => text(room, "published") === "true")}
         optionKey="room_types"
@@ -788,10 +893,33 @@ function submitRoom(event: FormEvent<HTMLFormElement>, businessId: string, reloa
       image_path: imagePath,
       nightly_cents: dollarsToCents(valueOf(form, "price")),
       inventory: Number(valueOf(form, "inventory")),
+      capacity: Number(valueOf(form, "capacity") || "2"),
+      beds: valueOf(form, "beds"),
+      conditions: valueOf(form, "conditions"),
       published: true,
     });
     formElement.reset();
   }, "Type de chambre ajouté", reload);
+}
+
+function submitHotelSpace(event: FormEvent<HTMLFormElement>, businessId: string, reload: () => Promise<void>) {
+  event.preventDefault();
+  const formElement = event.currentTarget;
+  const form = new FormData(formElement);
+  void run(async () => {
+    const imagePath = await uploadOfferImage(businessId, "space", form.get("photo"));
+    await insertRow("hotel_spaces", {
+      business_id: businessId,
+      name: valueOf(form, "name"),
+      space_type: valueOf(form, "space_type") || "conference",
+      description: valueOf(form, "description"),
+      image_path: imagePath,
+      price_cents: dollarsToCents(valueOf(form, "price")),
+      capacity: Number(valueOf(form, "capacity") || "20"),
+      published: true,
+    });
+    formElement.reset();
+  }, "Espace ajouté au catalogue", reload);
 }
 
 function submitListing(event: FormEvent<HTMLFormElement>, businessId: string, reload: () => Promise<void>) {

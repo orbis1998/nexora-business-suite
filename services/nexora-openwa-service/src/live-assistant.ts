@@ -2,6 +2,7 @@ import { isRailway } from "../../../packages/nexora-protocol/src/health.ts";
 import { createHash } from "node:crypto";
 import { assertAllowedTool, type ChannelActionPlan } from "../../../packages/nexora-protocol/src/tools.ts";
 import { renderInteractive, type InteractiveDocument } from "../../../packages/nexora-protocol/src/interactive.ts";
+import type { JourneyPrefill, JourneySnapshot, OfferGroup } from "../../../packages/nexora-protocol/src/journey.ts";
 import { engineLink } from "./engine-link.ts";
 import { countEvent, startHeartbeat } from "./diagnostics.ts";
 import { patchCallReadiness } from "./call-readiness.ts";
@@ -52,15 +53,39 @@ export type LiveReply = {
   media?: { path: string; media_type: string; caption: string }[];
   form_business_id?: string | null;
   form_category?: string | null;
+  selected_offer_id?: string | null;
+  offer_group?: OfferGroup;
+  prefilled_data?: JourneyPrefill;
+  journey?: JourneySnapshot | null;
   businesses?: { id: string; name: string; city: string; commune: string; category: string; cover_path?: string | null }[];
-  offers?: { id: string; name: string; price_label: string; description: string; image_path: string; business_id: string; business_name: string }[];
+  offers?: {
+    id: string;
+    name: string;
+    price_label: string;
+    description: string;
+    image_path: string;
+    business_id: string;
+    business_name: string;
+    offer_kind?: string;
+    offer_group?: OfferGroup;
+    action_label?: string;
+  }[];
   interactive_mode?: "form" | "media_carousel" | "offers_carousel" | "details" | "discover" | "none";
 };
 export type VoiceNoteReply = LiveReply & { transcript?: string; audio?: string | null };
 export type LiveBackend = {
   context(conversation?: string, chat?: string): Promise<LiveContext | null>;
-  reply(message: string, context: LiveContext): Promise<LiveReply>;
-  voiceNote?(audio: string, context: LiveContext): Promise<VoiceNoteReply>;
+  reply(
+    message: string,
+    context: LiveContext,
+    extra?: { journey?: JourneySnapshot | null; selectedOfferId?: string | null; messageId?: string },
+  ): Promise<LiveReply>;
+  voiceNote?(
+    audio: string,
+    context: LiveContext,
+    extra?: { journey?: JourneySnapshot | null; messageId?: string },
+  ): Promise<VoiceNoteReply>;
+  sendVisualJourneyLink?(chat: string, reply: LiveReply): Promise<boolean>;
   callSecret(): Promise<{ clientSecret?: string }>;
   finish(conversation: string | null, id: string | null, reply: LiveReply): Promise<unknown>;
 };
@@ -226,22 +251,52 @@ export async function attachLiveAssistant(
     context: (conversation, chat) => sql("central_assistant_context", {
       p_conversation_id: conversation ?? null, p_chat: chat ?? null,
     }),
-    reply: (message, ctx) => ai("/whatsapp/reply", {
+    reply: (message, ctx, extra) => ai("/whatsapp/reply", {
       message,
       instructions: ctx.instructions,
       previous: ctx.previous_reply ?? "",
       snippet: Array.isArray(ctx.conversation_snippet) ? ctx.conversation_snippet : [],
       allow_actions: ctx.actions_enabled === true,
       customer_bookings: Array.isArray(ctx.customer_bookings) ? ctx.customer_bookings : [],
+      journey: extra?.journey ?? null,
+      selected_offer_id: extra?.selectedOfferId ?? null,
+      message_id: extra?.messageId ?? "",
     }, 205_000),
     callSecret: () => ai("/whatsapp/call-secret", {}, 15_000),
-    voiceNote: (audio, ctx) => ai("/whatsapp/voice-note", {
+    voiceNote: (audio, ctx, extra) => ai("/whatsapp/voice-note", {
       audio,
       instructions: ctx.instructions,
       previous: ctx.previous_reply ?? "",
       snippet: Array.isArray(ctx.conversation_snippet) ? ctx.conversation_snippet : [],
       customer_bookings: Array.isArray(ctx.customer_bookings) ? ctx.customer_bookings : [],
+      journey: extra?.journey ?? null,
+      message_id: extra?.messageId ?? "",
     }, 205_000),
+    sendVisualJourneyLink: async (chatId, reply) => {
+      const appUrl = (
+        env["PUBLIC_APP_URL"] || env["VITE_PUBLIC_APP_URL"] || env["APP_URL"] || env["SITE_URL"] || ""
+      ).trim().replace(/\/+$/, "");
+      if (!reply.form_business_id || !appUrl) return false;
+      try {
+        const token = await rpcDirect<string | null>("create_booking_form_token", {
+          p_business_id: reply.form_business_id,
+          p_category: reply.form_category || "restaurant",
+          p_customer_wa_id: chatId,
+          p_customer_phone: phoneFromChat(chatId),
+          p_conversation_id: null,
+          p_offer_id: reply.selected_offer_id || null,
+          p_offer_group: reply.offer_group || "",
+          p_prefilled_data: reply.prefilled_data ?? {},
+          p_journey_id: null,
+        });
+        if (!token) return false;
+        const url = `${appUrl}/r/${token}`;
+        await client.sendText(chatId, `👉 Voici votre page interactive NEXORA (catalogue & formulaire pré-rempli) : ${url}`);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     finish: (conversation, id, reply) => sql("central_finish_text", {
       p_conversation_id: conversation, p_message_id: id, p_body: reply.text, p_model: reply.model,
       p_input: reply.usage?.input_tokens ?? 0, p_output: reply.usage?.output_tokens ?? 0,
@@ -308,6 +363,7 @@ export async function attachLiveAssistant(
       let inboundBody = text;
       let voiceTranscript = "";
       let reply: LiveReply | VoiceNoteReply | null = null;
+      const selectedOfferIdFromButton = extractSelectedOfferId(incoming);
       if (voiceNote) {
         if (!engineConfigured || !client.decryptMedia || !backend.voiceNote) {
           console.warn("openwa:voice-note-unavailable");
@@ -335,7 +391,7 @@ export async function attachLiveAssistant(
         const noteCtx = await backend.context(undefined, chat);
         if (!canAnswer(noteCtx)) { console.info(`openwa:voice-note-paused ${assistantPauseReason(noteCtx)}`); return; }
         try {
-          const voiceReply = await backend.voiceNote(audio, noteCtx);
+          const voiceReply = await backend.voiceNote(audio, noteCtx, { messageId: id });
           reply = voiceReply;
           voiceTranscript = voiceReply.transcript ?? "";
         } catch (error) {
@@ -350,7 +406,32 @@ export async function attachLiveAssistant(
       if (!engineConfigured) return;
       const ctx = await backend.context(conversation);
       if (!canAnswer(ctx)) { console.info(`openwa:text-paused ${assistantPauseReason(ctx)}`); return; }
-      if (!voiceNote) reply = await backend.reply(text, ctx);
+      const existingJourney = await rpcDirect<JourneySnapshot | null>("get_conversation_journey", { p_conversation_id: conversation }).catch(() => null);
+      if (!voiceNote) {
+        reply = await backend.reply(text, ctx, {
+          journey: existingJourney,
+          selectedOfferId: selectedOfferIdFromButton,
+          messageId: id,
+        });
+      }
+      let persistedJourneyId: string | null = existingJourney?.id ?? null;
+      if (reply?.journey) {
+        persistedJourneyId = await rpcDirect<string | null>("upsert_conversation_journey", {
+          p_conversation_id: conversation,
+          p_customer_wa_id: chat,
+          p_channel: reply.journey.channel || (voiceNote ? "voice_note" : "whatsapp_text"),
+          p_state: reply.journey.state,
+          p_requested_category: reply.journey.requested_category || "",
+          p_requested_operation: reply.journey.requested_operation || "",
+          p_business_id: reply.journey.business_id || null,
+          p_offer_group: reply.journey.offer_group || "",
+          p_selected_offer_id: reply.journey.selected_offer_id || null,
+          p_selected_offer_name: reply.journey.selected_offer_name || "",
+          p_selected_offer_price_cents: reply.journey.selected_offer_price_cents ?? null,
+          p_prefilled_data: reply.journey.prefilled_data ?? {},
+          p_last_message_id: id,
+        }).catch(() => persistedJourneyId);
+      }
       if (reply?.action && !voiceNote) {
         const action = reply.action;
         const latestActionContext = await backend.context(conversation);
@@ -385,7 +466,7 @@ export async function attachLiveAssistant(
         env["PUBLIC_APP_URL"] || env["VITE_PUBLIC_APP_URL"] || env["APP_URL"] || env["SITE_URL"] || ""
       ).trim().replace(/\/+$/, "");
       let generatedFormUrl: string | null = null;
-      if (reply.form_business_id && !voiceNote) {
+      if (reply.form_business_id) {
         try {
           const token = await rpcDirect<string | null>("create_booking_form_token", {
             p_business_id: reply.form_business_id,
@@ -393,6 +474,10 @@ export async function attachLiveAssistant(
             p_customer_wa_id: chat,
             p_customer_phone: phoneFromChat(chat),
             p_conversation_id: conversation,
+            p_offer_id: reply.selected_offer_id || null,
+            p_offer_group: reply.offer_group || "",
+            p_prefilled_data: reply.prefilled_data ?? {},
+            p_journey_id: persistedJourneyId,
           });
           if (token && appUrl) {
             generatedFormUrl = `${appUrl}/r/${token}`;
@@ -411,8 +496,8 @@ export async function attachLiveAssistant(
           const audioOut = voiceNote && "audio" in reply ? reply.audio : null;
           let result: string | boolean = false;
           let imagesSentInCarousel = false;
-          const businesses = !voiceNote && Array.isArray(reply.businesses) ? reply.businesses : [];
-          const offerItems = !voiceNote && Array.isArray(reply.offers) ? reply.offers.slice(0, 6) : [];
+          const businesses = Array.isArray(reply.businesses) ? reply.businesses : [];
+          const offerItems = Array.isArray(reply.offers) ? reply.offers.slice(0, 6) : [];
           const interactiveMode = reply.interactive_mode ?? (businesses.length > 0 ? "discover" : "none");
           const mediaItems = !voiceNote && Array.isArray(reply.media) ? reply.media.slice(0, 6) : [];
           const convKey = (conversation || "nx").replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || "nx";
@@ -434,26 +519,21 @@ export async function attachLiveAssistant(
             }
           }
 
-          if (!audioOut && interactiveMode === "form") {
-            const cat = reply.form_category || "restaurant";
+          // For voice notes: send spoken reply first, then deliver the visual carousel / Web App link seamlessly!
+          if (audioOut && client.sendPtt) {
+            result = await client.sendPtt(chat, audioOut);
+            if (interactiveMode === "form" && generatedFormUrl) {
+              await client.sendText(chat, `👉 Ouvrir votre formulaire pré-rempli : ${generatedFormUrl}`).catch(() => undefined);
+            } else if (interactiveMode === "offers_carousel" && generatedFormUrl) {
+              await client.sendText(chat, `👉 Voir les offres en images et sélectionner votre choix : ${generatedFormUrl}`).catch(() => undefined);
+            }
+          } else if (interactiveMode === "form") {
             const formBody = generatedFormUrl
-              ? `${outboundText.trim()}\n\n👉 Ouvrir le formulaire complet : ${generatedFormUrl}`
+              ? `${outboundText.trim()}\n\n👉 Ouvrir le formulaire interactif : ${generatedFormUrl}`
               : outboundText.trim();
-            if (client.sendInteractive) {
-              const renderedForm = renderInteractive({
-                kind: "form",
-                conversationId: convKey,
-                body: formBody.slice(0, 1000),
-                questions: buildCategoryFormQuestions(cat),
-              });
-              result = await trySendInteractive(renderedForm, "booking-form");
-            }
-            if (!result) {
-              outboundText = generatedFormUrl
-                ? formBody
-                : `${outboundText.trim()}\n\nIndiquez en un seul message : votre nom, votre téléphone, la date, l’heure et le nombre de personnes.`;
-            }
-          } else if (!audioOut && interactiveMode === "offers_carousel" && offerItems.length >= 2 && client.sendInteractive) {
+            outboundText = formBody;
+            result = await client.sendText(chat, formBody.slice(0, 4000));
+          } else if (interactiveMode === "offers_carousel" && offerItems.length >= 1) {
             const fallbackCover = businesses[0]?.cover_path || "";
             const signedOffers = (await Promise.all(offerItems.slice(0, 5).map(async (o) => {
               const path = o.image_path || fallbackCover;
@@ -462,32 +542,42 @@ export async function attachLiveAssistant(
             }))).filter((entry): entry is { offer: typeof offerItems[number]; imageUrl: string } =>
               Boolean(entry.imageUrl && /^https:\/\/.+/i.test(entry.imageUrl)),
             );
-            if (signedOffers.length >= 2) {
+            const carouselBody = generatedFormUrl
+              ? `${outboundText.trim()}\n\n👉 Ou parcourir le catalogue visuel complet : ${generatedFormUrl}`
+              : outboundText.trim();
+            if (signedOffers.length >= 2 && client.sendInteractive) {
               const renderedCarousel = renderInteractive({
                 kind: "carousel",
                 conversationId: convKey,
-                body: outboundText.slice(0, 1000),
-                cards: signedOffers.map(({ offer: o, imageUrl }, idx) => ({
+                body: carouselBody.slice(0, 1000),
+                cards: signedOffers.map(({ offer: o, imageUrl }) => ({
                   body: `${o.name} — ${o.price_label}${o.description ? `\n${o.description}` : ""}`.slice(0, 200),
                   imageUrl,
-                  choices: [{ key: `of${idx}${o.id.slice(0, 4)}`, label: "Réserver" }],
+                  choices: [{ key: `offer_${o.id}`, label: (o.action_label || "Choisir").slice(0, 20) }],
                 })),
               });
               result = await trySendInteractive(renderedCarousel, "offers-carousel");
+              if (result) imagesSentInCarousel = true;
             }
-            if (!result) {
+            if (!result && client.sendInteractive) {
               const renderedList = renderInteractive({
                 kind: "list",
                 conversationId: convKey,
-                body: outboundText.slice(0, 1000),
+                body: carouselBody.slice(0, 1000),
                 buttonLabel: "Voir les offres",
-                rows: offerItems.slice(0, 6).map((o, idx) => ({
-                  key: `ol${idx}${o.id.slice(0, 4)}`,
+                rows: offerItems.slice(0, 6).map((o) => ({
+                  key: `offer_${o.id}`,
                   title: o.name.slice(0, 24),
                   description: `${o.price_label}${o.description ? ` · ${o.description}` : ""}`.slice(0, 72),
                 })),
               });
               result = await trySendInteractive(renderedList, "offers-list");
+            }
+            if (!result) {
+              const summaryLines = offerItems.slice(0, 6).map((o) => `• *${o.name}* — ${o.price_label}${o.description ? ` (${o.description})` : ""}`).join("\n");
+              outboundText = generatedFormUrl
+                ? `${outboundText.trim()}\n\n${summaryLines}\n\n👉 Voir les photos, choisir votre offre et remplir le formulaire : ${generatedFormUrl}`
+                : `${outboundText.trim()}\n\n${summaryLines}`;
             }
           } else if (!audioOut && interactiveMode === "media_carousel" && mediaItems.length > 0) {
             if (businesses[0] && client.sendInteractive) {
@@ -770,6 +860,31 @@ export function safeStage(error: unknown) {
 
 function safeMsgType(value: unknown) {
   return typeof value === "string" && /^[a-z0-9_]{1,32}$/i.test(value) ? value : "unset";
+}
+
+export function extractSelectedOfferId(incoming: Incoming): string | null {
+  const rawIds: unknown[] = [
+    incoming.selectedButtonId,
+    incoming.listResponse?.singleSelectReply?.selectedRowId,
+    incoming.interactiveResponse?.id,
+  ];
+  if (incoming.nativeFlowResponseMessage?.paramsJson) {
+    try {
+      const parsed = JSON.parse(incoming.nativeFlowResponseMessage.paramsJson) as { id?: string };
+      rawIds.unshift(parsed.id);
+    } catch { /* ignore */ }
+  }
+  for (const raw of rawIds) {
+    if (typeof raw !== "string") continue;
+    const dashed = raw.match(/offer_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+    if (dashed?.[1]) return dashed[1].toLowerCase();
+    const compact = raw.match(/offer([0-9a-f]{32})/i);
+    if (compact?.[1]) {
+      const h = compact[1].toLowerCase();
+      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+    }
+  }
+  return null;
 }
 
 export function extractIncomingText(incoming: Incoming): string {

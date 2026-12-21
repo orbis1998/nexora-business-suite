@@ -1,8 +1,21 @@
 import {
   completeConversation,
-  CONVERSATION_RULES,
   type ApprovedEstablishment,
 } from "../../../packages/nexora-protocol/src/conversation.ts";
+import {
+  buildLayeredInstructions,
+  buildOfferActionLabel,
+  decodeOfferSelectionId,
+  detectOfferGroupIntent,
+  extractPrefilledData,
+  initialJourney,
+  transitionJourney,
+  type CommunicationChannel,
+  type JourneyPrefill,
+  type JourneySnapshot,
+  type OfferGroup,
+  type UnifiedCatalogOffer,
+} from "../../../packages/nexora-protocol/src/journey.ts";
 import type { ChannelActionPlan } from "../../../packages/nexora-protocol/src/tools.ts";
 import { planChannelAction } from "./business-actions.ts";
 
@@ -146,8 +159,8 @@ function isBriefGreeting(message: string) {
 function isActionRequest(message: string) {
   const value = normalize(message).replace(/\s+/g, " ").trim();
   if (/\b(?:annul|modifi|changer|deplac)\w*\b/.test(value)) return false;
-  if (/^(?:reserver|reservation|commander|prendre rendez[- ]?vous|formulaire)\b/.test(value)) return true;
-  if (/\b(?:je (?:veux|voudrais|souhaite|desire) (?:faire (?:une )?reservation|reserver|commander|passer commande|prendre rendez[- ]?vous|une table|un table)|j'aimerais (?:reserver|commander|prendre rendez[- ]?vous|une table)|je reserve\b|nous (?:voulons|voudrions|souhaitons) (?:reserver|commander)|(?:reserver|reservation) (?:une table|un hotel|un logement|pour|le|a|au|du)|faire (?:une )?reservation|passer commande|commander (?:un|une|des|le|la)|prendre rendez[- ]?vous|book (?:a table|for)|place an order)\b/.test(value)) {
+  if (/^(?:reserver|reservation|commander|louer|location|prendre rendez[- ]?vous|formulaire)\b/.test(value)) return true;
+  if (/\b(?:je (?:veux|voudrais|souhaite|desire) (?:faire (?:une )?reservation|reserver|commander|louer|passer commande|prendre rendez[- ]?vous|une table|un table)|j'aimerais (?:reserver|commander|louer|prendre rendez[- ]?vous|une table)|je reserve\b|nous (?:voulons|voudrions|souhaitons) (?:reserver|commander|louer)|(?:reserver|reservation|louer|location) (?:une table|un hotel|une chambre|une salle|un espace|un logement|un appartement|un studio|une villa|pour|le|a|au|du)|faire (?:une )?reservation|passer commande|commander (?:un|une|des|le|la)|prendre rendez[- ]?vous|book (?:a table|for)|place an order)\b/.test(value)) {
     return true;
   }
   // Colloquial restaurant asks often omit the verb "réserver/commander".
@@ -219,30 +232,32 @@ async function composeReply(input: {
   instructions: string;
   snippet: Turn[];
   facts: string;
+  business?: { name: string; category: string; city?: string; commune?: string; guidance?: string; knowledge?: string[] } | null;
+  journey?: JourneySnapshot | null;
+  offerCount?: number;
   fetchImpl?: typeof fetch;
 }) {
   const history = input.snippet
     .filter((row) => row.body.trim())
     .map((row) => `${row.role === "client" ? "Client" : "NEXORA"} : ${row.body.trim().slice(0, 500)}`)
     .join("\n");
+  const layered = buildLayeredInstructions({
+    adminPolicy: input.instructions,
+    business: input.business ?? null,
+    journeyConfig: {
+      hasOffers: input.offerCount === undefined ? undefined : input.offerCount > 0,
+      offerCount: input.offerCount,
+    },
+    session: input.journey ?? null,
+  });
   const instructions = [
-    CONVERSATION_RULES,
-    "Tu réponds sur WhatsApp en français, clairement et brièvement (1 à 5 phrases) sauf si l'opérateur demande plus de détail.",
-    "Sur WhatsApp, utilise TOUJOURS un seul astérisque *mot* pour le gras (ex: *Exotic*), JAMAIS deux astérisques **mot** ni de titres markdown ###.",
-    "Si le client arrive avec une demande vague sans préciser ce qu'il cherche, demande d'abord son besoin (type d'établissement, quartier, budget ou envie) avant de lister tous les établissements.",
-    "Si le client envoie un message court, réponds en une phrase courte, sans ajouter une longue explication ni répéter tout l’historique.",
-    "Suis les instructions opérateur ci-dessous quand elles sont compatibles avec les règles NEXORA et les faits vérifiés.",
-    "Ne répète pas mot pour mot ton dernier message si le client vient d'apporter une précision.",
-    "Si le client a déjà indiqué un type de lieu ou un quartier, propose des établissements ou des détails — ne redemande pas la même chose.",
-    "N'invente aucun nom, prix, menu, prestation, horaire ou lien hors du bloc « Faits vérifiés ».",
-    "N'envoie aucun URL externe (vercel, google, etc.). Réponds uniquement avec les faits NEXORA.",
-    input.instructions.trim() || "Consignes opérateur : ton professionnel, chaleureux, orienté solution.",
-    "Faits vérifiés (seule source autorisée) :",
+    layered,
+    "Faits vérifiés (seule source autorisée, ne jamais inventer ni ajouter d'URL externe) :",
     input.facts,
-  ].join("\n");
+  ].join("\n\n");
   const userMessage = [
     history ? `Historique récent :\n${history.slice(-2600)}` : "",
-    input.previous ? `Dernier message NEXORA (à ne pas répéter bêtement) :\n${input.previous.slice(0, 850)}` : "",
+    input.previous ? `Dernier message NEXORA (à ne pas répéter) :\n${input.previous.slice(0, 850)}` : "",
     `Nouveau message client :\n${input.message.slice(0, 900)}`,
   ].filter(Boolean).join("\n\n");
   return completeConversation({
@@ -275,11 +290,94 @@ const categoryNamesFr: Record<string, string> = {
 
 function detectRequestedCategory(message: string): "restaurant" | "hotel" | "apartment" | "beauty" | null {
   const normalized = normalize(message);
-  if (/\b(?:hotel|hotels|chambre|chambres|suite|suites|nuitee|nuitees)\b/.test(normalized)) return "hotel";
+  if (/\b(?:hotel|hotels|chambre|chambres|suite|suites|nuitee|nuitees|salle de conference|salle de reception|seminaire|banquet|salle|evenement)\b/.test(normalized)) return "hotel";
   if (/\b(?:appartement|appartements|logement|logements|studio|studios|villa|villas|meuble|meubles)\b/.test(normalized)) return "apartment";
-  if (/\b(?:salon|salons|coiffure|coiffeur|beaute|spa|massage|onglerie|manucure|pedicure|barbier)\b/.test(normalized)) return "beauty";
-  if (/\b(?:restaurant|restaurants|resto|restos|table|tables|manger|diner|dejeuner|menu|plat|plats|cuisine)\b/.test(normalized)) return "restaurant";
+  if (/\b(?:salon|salons|coiffure|coiffeur|beaute|spa|massage|onglerie|manucure|pedicure|barbier|tresse|tresses|brushing|coloration|maquillage)\b/.test(normalized)) return "beauty";
+  if (/\b(?:restaurant|restaurants|resto|restos|table|tables|manger|diner|dejeuner|menu|plat|plats|cuisine|repas)\b/.test(normalized)) return "restaurant";
   return null;
+}
+
+export type OfferCard = {
+  id: string;
+  name: string;
+  price_label: string;
+  description: string;
+  image_path: string;
+  business_id: string;
+  business_name: string;
+  offer_kind?: string;
+  offer_group?: OfferGroup;
+  action_label?: string;
+};
+
+function toUnifiedFromLegacyRow(item: Record<string, unknown>, category: string): UnifiedCatalogOffer | null {
+  const name = typeof item["name"] === "string" ? item["name"] : "";
+  const price = typeof item["price_cents"] === "number"
+    ? item["price_cents"]
+    : typeof item["nightly_cents"] === "number"
+      ? item["nightly_cents"]
+      : null;
+  if (!name || price === null || !Number.isFinite(price)) return null;
+  const offerKind: UnifiedCatalogOffer["offer_kind"] =
+    item["offer_kind"] === "hotel_space"
+      ? "hotel_space"
+      : category === "hotel"
+        ? "room_type"
+        : category === "apartment"
+          ? "listing"
+          : category === "beauty"
+            ? "beauty_service"
+            : "menu_item";
+  const offerGroup: OfferGroup =
+    offerKind === "hotel_space"
+      ? "space"
+      : offerKind === "room_type"
+        ? "room"
+        : offerKind === "listing"
+          ? "listing"
+          : offerKind === "beauty_service"
+            ? "service"
+            : "menu";
+  return {
+    id: typeof item["id"] === "string" ? item["id"] : name,
+    offer_kind: offerKind,
+    offer_group: offerGroup,
+    name,
+    category: typeof item["category"] === "string" ? item["category"] : offerGroup,
+    description: typeof item["description"] === "string" ? item["description"].trim() : "",
+    image_path: typeof item["image_path"] === "string" ? item["image_path"].trim() : "",
+    price_cents: price,
+    max_price_cents: typeof item["max_price_cents"] === "number" ? item["max_price_cents"] : null,
+    price_unit: typeof item["price_unit"] === "string" ? item["price_unit"] : offerKind === "room_type" || offerKind === "listing" ? "night" : "item",
+    capacity: typeof item["capacity"] === "number" ? item["capacity"] : null,
+    duration_minutes: typeof item["duration_minutes"] === "number" ? item["duration_minutes"] : null,
+    available: item["available"] !== false,
+  };
+}
+
+function buildOfferCards(offers: UnifiedCatalogOffer[], business: ApprovedEstablishment): OfferCard[] {
+  return offers.slice(0, 8).map((o) => {
+    const basePrice = money.format(o.price_cents / 100);
+    const range = o.max_price_cents && o.max_price_cents > o.price_cents ? ` – ${money.format(o.max_price_cents / 100)}` : "";
+    const unit = o.price_unit === "night" ? " / nuit" : o.price_unit === "day" ? " / jour" : "";
+    const meta = [
+      o.capacity ? `${o.capacity} pers.` : "",
+      o.duration_minutes ? `${o.duration_minutes} min` : "",
+      o.description,
+    ].filter(Boolean).join(" · ");
+    return {
+      id: o.id,
+      name: o.name,
+      price_label: `${basePrice}${range}${unit}`,
+      description: meta.slice(0, 140),
+      image_path: o.image_path,
+      business_id: business.id,
+      business_name: business.name,
+      offer_kind: o.offer_kind,
+      offer_group: o.offer_group,
+      action_label: buildOfferActionLabel(o),
+    };
+  });
 }
 
 export async function groundedLiveReply(input: {
@@ -290,11 +388,16 @@ export async function groundedLiveReply(input: {
   snippet?: Turn[];
   catalog: ApprovedEstablishment[];
   loadDetails: (rpc: string, id: string) => Promise<Record<string, unknown>[]>;
+  loadCatalogOffers?: (businessId: string, offerGroup: OfferGroup) => Promise<UnifiedCatalogOffer[]>;
   loadKnowledge?: (businessId?: string, category?: string) => Promise<Record<string, unknown>[]>;
   publicAppUrl?: string;
   allowActions?: boolean;
   actionUnavailableMessage?: string;
   customerBookings?: Record<string, unknown>[];
+  journey?: JourneySnapshot | null;
+  channel?: CommunicationChannel;
+  selectedOfferId?: string | null;
+  messageId?: string;
   fetchImpl?: typeof fetch;
 }): Promise<{
   configured: boolean;
@@ -306,19 +409,115 @@ export async function groundedLiveReply(input: {
   media?: { path: string; media_type: string; caption: string }[];
   formBusinessId?: string | null;
   formCategory?: string | null;
+  selectedOfferId?: string | null;
+  offerGroup?: OfferGroup;
+  prefilledData?: JourneyPrefill;
+  journey?: JourneySnapshot;
   businesses?: { id: string; name: string; city: string; commune: string; category: string; cover_path?: string | null }[];
-  offers?: { id: string; name: string; price_label: string; description: string; image_path: string; business_id: string; business_name: string }[];
+  offers?: OfferCard[];
   interactiveMode?: "form" | "media_carousel" | "offers_carousel" | "details" | "discover" | "none";
 }> {
   const snippet = Array.isArray(input.snippet) ? input.snippet : [];
+  const channel: CommunicationChannel = input.channel ?? "whatsapp_text";
+  let journey: JourneySnapshot = transitionJourney(
+    input.journey ?? initialJourney(channel),
+    { type: "MESSAGE", text: input.message, channel, messageId: input.messageId },
+  );
+  const decodedOfferId = input.selectedOfferId || decodeOfferSelectionId(input.message);
   const currentMatches = findBusinessMentions(input.message, input.catalog);
   const catalogForClassifier = currentMatches.length ? currentMatches : input.catalog;
   const actionFollowUp = isActionFollowUp(snippet, input.message);
   const remembered = rememberedBusinesses(snippet, input.catalog, input.message);
   let media: { path: string; media_type: string; caption: string }[] = [];
-  let offerCards: { id: string; name: string; price_label: string; description: string; image_path: string; business_id: string; business_name: string }[] = [];
+  let offerCards: OfferCard[] = [];
   let formBusinessId: string | null = null;
   let formCategory: string | null = null;
+  let selectedOfferId: string | null = decodedOfferId || journey.selected_offer_id || null;
+  let activeOfferGroup: OfferGroup = journey.offer_group || "";
+  let activeBusinessGuidance = "";
+  let activeBusinessKnowledge: string[] = [];
+
+  async function fetchUnifiedOffers(business: ApprovedEstablishment, group: OfferGroup): Promise<UnifiedCatalogOffer[]> {
+    if (input.loadCatalogOffers) {
+      try {
+        const rows = await input.loadCatalogOffers(business.id, group);
+        if (Array.isArray(rows) && rows.length > 0) return rows;
+      } catch { /* fallback to legacy RPC below */ }
+    }
+    const rpc = rpcForCategory[business.category];
+    if (!rpc) return [];
+    const legacy = await input.loadDetails(rpc, business.id).catch(() => []);
+    return legacy
+      .map((item) => toUnifiedFromLegacyRow(item, business.category))
+      .filter((row): row is UnifiedCatalogOffer => Boolean(row && row.available));
+  }
+
+  // Direct deterministic transition when the customer explicitly selected an offer (carousel button / list row)
+  if (decodedOfferId) {
+    const boundBusiness = input.catalog.find((b) => b.id === journey.business_id)
+      ?? remembered[0]
+      ?? currentMatches[0]
+      ?? (input.catalog.length === 1 ? input.catalog[0] : undefined);
+    if (boundBusiness) {
+      const allOffers = await fetchUnifiedOffers(boundBusiness, "");
+      const picked = allOffers.find((o) => o.id === decodedOfferId);
+      if (picked) {
+        journey = transitionJourney(journey, { type: "ESTABLISHMENT_FOUND", businessId: boundBusiness.id, category: boundBusiness.category });
+        journey = transitionJourney(journey, { type: "OFFER_PICKED", offer: picked });
+        journey = transitionJourney(journey, { type: "FORM_OPENED" });
+        const knownBits = Object.entries(journey.prefilled_data)
+          .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== "")
+          .map(([k, v]) => `${k} : ${v}`);
+        const prefillNote = knownBits.length > 0
+          ? `\nVos informations déjà communiquées sont pré-remplies.`
+          : "";
+        return {
+          configured: true,
+          text: formatForWhatsApp(
+            `Parfait ! J'ai bien noté votre choix : *${picked.name}* chez *${boundBusiness.name}*.${prefillNote}\nComplétez simplement le formulaire ci-dessous pour finaliser votre demande.`,
+          ),
+          model: null,
+          error: null,
+          usage: null,
+          formBusinessId: boundBusiness.id,
+          formCategory: boundBusiness.category,
+          selectedOfferId: picked.id,
+          offerGroup: picked.offer_group,
+          prefilledData: journey.prefilled_data,
+          journey,
+          offers: [],
+          businesses: [],
+          interactiveMode: "form",
+        };
+      }
+    }
+  }
+
+  // Handle explicit cancellation or human handoff deterministically without looping
+  if (journey.state === "CANCELLED") {
+    return {
+      configured: true,
+      text: "C'est noté, votre demande en cours est annulée. Dites-moi quand vous souhaitez reprendre ou découvrir un autre établissement.",
+      model: null,
+      error: null,
+      usage: null,
+      journey,
+      prefilledData: journey.prefilled_data,
+      interactiveMode: "none",
+    };
+  }
+  if (journey.state === "HUMAN_HANDOFF") {
+    return {
+      configured: true,
+      text: "Je transmets votre demande à un conseiller de l'établissement. Vous pouvez aussi consulter les coordonnées directes sur la fiche NEXORA.",
+      model: null,
+      error: null,
+      usage: null,
+      journey,
+      prefilledData: journey.prefilled_data,
+      interactiveMode: "none",
+    };
+  }
   const classify = await completeConversation({
     apiKey: input.apiKey,
     message: JSON.stringify({
@@ -382,22 +581,13 @@ export async function groundedLiveReply(input: {
   if (input.loadKnowledge) {
     try {
       const docs = await input.loadKnowledge(found[0]?.id, requestedCategory ?? found[0]?.category);
-      const knowledge = docs
+      activeBusinessKnowledge = docs
         .map((row) => {
           const title = typeof row["title"] === "string" ? row["title"] : "";
           const body = typeof row["body"] === "string" ? row["body"] : "";
           return title && body ? `${title} : ${body}` : body || title;
         })
-        .filter(Boolean)
-        .join("\n")
-        .slice(0, 2600);
-      if (knowledge) {
-        operatorInstructions = [
-          "Base de connaissances publiée (prioritaire) :",
-          knowledge,
-          operatorInstructions.trim() ? `Complément opérateur :\n${operatorInstructions.trim()}` : "",
-        ].filter(Boolean).join("\n\n");
-      }
+        .filter(Boolean);
     } catch { /* knowledge optional */ }
   }
 
@@ -475,83 +665,170 @@ export async function groundedLiveReply(input: {
   else if (intent === "availability") {
     facts = `${policy.availability}${found.length ? `\n\n${listEstablishments(found)}` : ""}`;
   } else if (intent === "action") {
-    if (input.allowActions === false) {
-      facts = input.actionUnavailableMessage ?? "Je ne peux pas prendre cette demande ici. Vous pouvez contacter l’établissement depuis sa fiche NEXORA.";
-      clarification = {
-        missingFields: [],
-        unavailable: true,
-        ...(input.actionUnavailableMessage ? { unavailableText: input.actionUnavailableMessage } : {}),
-      };
-    } else if (found.length !== 1 || !found[0]) {
+    const resolvedBiz = found.length === 1 && found[0]
+      ? found[0]
+      : journey.business_id
+        ? input.catalog.find((b) => b.id === journey.business_id)
+        : undefined;
+    if (!resolvedBiz) {
       facts = "Quel établissement souhaitez-vous réserver ?";
       clarification = { missingFields: ["business"] };
     } else {
-      const business = found[0];
-      const rpc = rpcForCategory[business.category];
-      const [offers, tables, staff, guidanceRows] = await Promise.all([
-        rpc ? input.loadDetails(rpc, business.id) : Promise.resolve([]),
-        business.category === "restaurant" ? input.loadDetails("get_public_restaurant_tables", business.id) : Promise.resolve([]),
-        business.category === "beauty" ? input.loadDetails("get_public_staff", business.id) : Promise.resolve([]),
+      const business = resolvedBiz;
+      found = [business];
+      journey = transitionJourney(journey, { type: "ESTABLISHMENT_FOUND", businessId: business.id, category: business.category });
+      const detectedGroup = detectOfferGroupIntent(input.message, business.category);
+      activeOfferGroup = detectedGroup || journey.offer_group || "";
+      const [unifiedOffers, guidanceRows] = await Promise.all([
+        fetchUnifiedOffers(business, activeOfferGroup),
         input.loadDetails("get_public_business_guidance", business.id).catch(() => []),
       ]);
-      const guidance = formatGuidance(guidanceRows);
-      if (guidance) {
-        operatorInstructions = [operatorInstructions.trim(), guidance].filter(Boolean).join("\n\n");
-      }
-      const plan = await planChannelAction({
-        apiKey: input.apiKey,
-        message: input.message,
-        previous: input.previous,
-        snippet,
-        business,
-        offers,
-        tables,
-        staff,
-        guidance,
-        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
-      });
-      action = plan.action;
-      actionUsage = plan.usage;
-      facts = plan.question ?? "";
-      if (!action) {
-        clarification = {
-          business,
-          missingFields: plan.missingFields.length ? plan.missingFields : ["intent"],
+      activeBusinessGuidance = formatGuidance(guidanceRows);
+      formBusinessId = business.id;
+      formCategory = business.category;
+
+      // Check if the customer already named a specific offer in their message
+      const normMsg = normalize(input.message);
+      const normConversation = normalize([input.message, ...snippet.map((t) => t.body)].join(" "));
+      const matchedOffer = unifiedOffers.find((o) => normMsg.includes(normalize(o.name)));
+      const wantsFoodOrder = /\b(commander|commande|plat|plats|livraison|emporter|menu|repas)\b/.test(normConversation);
+      const wantsTableOnly = business.category === "restaurant"
+        && !wantsFoodOrder
+        && (actionFollowUp || /\b(table|couverts?|diner|dejeuner|reserver|reservation)\b/.test(normConversation));
+
+      if (matchedOffer) {
+        journey = transitionJourney(journey, { type: "OFFER_PICKED", offer: matchedOffer });
+        journey = transitionJourney(journey, { type: "FORM_OPENED" });
+        selectedOfferId = matchedOffer.id;
+        activeOfferGroup = matchedOffer.offer_group;
+        return {
+          configured: true,
+          text: formatForWhatsApp(
+            `Avec plaisir ! J'ai sélectionné *${matchedOffer.name}* chez *${business.name}*. Complétez le formulaire ci-dessous (vos informations déjà communiquées y sont pré-remplies).`,
+          ),
+          model: classify.model,
+          error: null,
+          usage: classify.usage,
+          media,
+          formBusinessId: business.id,
+          formCategory: business.category,
+          selectedOfferId: matchedOffer.id,
+          offerGroup: matchedOffer.offer_group,
+          prefilledData: journey.prefilled_data,
+          journey,
+          offers: [],
+          businesses: [],
+          interactiveMode: "form",
         };
-        formBusinessId = business.id;
-        formCategory = business.category;
+      }
+
+      if (!wantsTableOnly) {
+        journey = transitionJourney(journey, { type: "OFFERS_LOADED", offers: unifiedOffers, offerGroup: activeOfferGroup });
+        if (unifiedOffers.length === 0) {
+          const groupLabel = activeOfferGroup === "space"
+            ? "espace ou salle"
+            : business.category === "hotel"
+              ? "chambre"
+              : business.category === "beauty"
+                ? "prestation"
+                : business.category === "apartment"
+                  ? "logement"
+                  : "plat";
+          return {
+            configured: true,
+            text: formatForWhatsApp(
+              `*${business.name}* n'a actuellement aucun(e) ${groupLabel} publié(e) comme disponible dans NEXORA. Souhaitez-vous découvrir un autre établissement ou voir une autre catégorie d'offres ?`,
+            ),
+            model: classify.model,
+            error: null,
+            usage: classify.usage,
+            media,
+            formBusinessId: null,
+            formCategory: null,
+            selectedOfferId: null,
+            offerGroup: activeOfferGroup,
+            prefilledData: journey.prefilled_data,
+            journey,
+            offers: [],
+            businesses: [],
+            interactiveMode: "none",
+          };
+        }
+
+        // Phase 2 — Present offers as a visual carousel (client chooses first, THEN opens personalized form)
+        offerCards = buildOfferCards(unifiedOffers, business);
+        const intro = activeOfferGroup === "space"
+          ? `Avec plaisir ! Voici les espaces et salles disponibles chez *${business.name}*. Sélectionnez celui qui correspond à votre événement :`
+          : business.category === "hotel"
+            ? `Avec plaisir ! Voici les chambres proposées par *${business.name}*. Choisissez celle qui vous convient pour ouvrir le formulaire de séjour :`
+            : business.category === "beauty"
+              ? `Avec plaisir ! Voici les prestations proposées par *${business.name}*. Choisissez votre prestation pour prendre rendez-vous :`
+              : business.category === "apartment"
+                ? `Avec plaisir ! Voici les logements meublés disponibles chez *${business.name}*. Sélectionnez celui qui vous intéresse :`
+                : `Avec plaisir ! Voici les plats disponibles chez *${business.name}*. Choisissez vos articles ou ouvrez la commande interactive :`;
+        return {
+          configured: true,
+          text: formatForWhatsApp(intro),
+          model: classify.model,
+          error: null,
+          usage: classify.usage,
+          media,
+          formBusinessId: business.id,
+          formCategory: business.category,
+          selectedOfferId: null,
+          offerGroup: activeOfferGroup,
+          prefilledData: journey.prefilled_data,
+          journey,
+          offers: offerCards,
+          businesses: [{ id: business.id, name: business.name, city: business.city, commune: business.commune, category: business.category, cover_path: null }],
+          interactiveMode: "offers_carousel",
+        };
+      }
+
+      // Restaurant table booking — open pre-filled personalized booking form directly (no repetitive questions)
+      journey = transitionJourney(journey, { type: "FORM_OPENED" });
+      if (input.allowActions !== false) {
+        const tables = await input.loadDetails("get_public_restaurant_tables", business.id).catch(() => []);
+        const plan = await planChannelAction({
+          apiKey: input.apiKey,
+          message: input.message,
+          previous: input.previous,
+          snippet,
+          business,
+          offers: [],
+          tables,
+          staff: [],
+          guidance: activeBusinessGuidance,
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        });
+        action = plan.action;
+        actionUsage = plan.usage;
+        facts = plan.question ?? "";
+        if (!action) {
+          clarification = {
+            business,
+            missingFields: plan.missingFields.length ? plan.missingFields : ["intent"],
+          };
+        }
+      } else {
+        clarification = { business, missingFields: [] };
       }
     }
   } else if (intent === "details" && found.length === 1 && found[0]) {
     const row = found[0];
-    const rpc = rpcForCategory[row.category];
-    const [items, guidanceRows] = await Promise.all([
-      rpc ? input.loadDetails(rpc, row.id) : Promise.resolve([]),
+    journey = transitionJourney(journey, { type: "ESTABLISHMENT_FOUND", businessId: row.id, category: row.category });
+    activeOfferGroup = detectOfferGroupIntent(input.message, row.category);
+    const [unifiedOffers, guidanceRows] = await Promise.all([
+      fetchUnifiedOffers(row, activeOfferGroup),
       input.loadDetails("get_public_business_guidance", row.id).catch(() => []),
     ]);
-    const guidance = formatGuidance(guidanceRows);
-    if (guidance) operatorInstructions = [operatorInstructions.trim(), guidance].filter(Boolean).join("\n\n");
-    const offers = items.slice(0, 8).flatMap((item) => {
-      const name = item["name"];
-      const price = item["price_cents"] ?? item["nightly_cents"];
-      if (typeof name !== "string" || typeof price !== "number" || !Number.isFinite(price)) return [];
-      const priceLabel = `${money.format(price / 100)}${typeof item["nightly_cents"] === "number" ? " / nuit" : ""}`;
-      const description = typeof item["description"] === "string" ? item["description"].trim() : "";
-      const imagePath = typeof item["image_path"] === "string" ? item["image_path"].trim() : "";
-      offerCards.push({
-        id: typeof item["id"] === "string" ? item["id"] : name,
-        name,
-        price_label: priceLabel,
-        description,
-        image_path: imagePath,
-        business_id: row.id,
-        business_name: row.name,
-      });
-      return [`• ${name} : ${priceLabel}${description ? ` — ${description}` : ""}`];
-    });
+    activeBusinessGuidance = formatGuidance(guidanceRows);
+    journey = transitionJourney(journey, { type: "OFFERS_LOADED", offers: unifiedOffers, offerGroup: activeOfferGroup });
+    offerCards = buildOfferCards(unifiedOffers, row);
+    const offers = offerCards.map((o) => `• ${o.name} : ${o.price_label}${o.description ? ` — ${o.description}` : ""}`);
     facts = [
       `${row.name}${row.commune || row.city ? ` — ${row.commune || row.city}` : ""}`,
-      guidance,
+      activeBusinessGuidance,
       offers.join("\n") || "Aucune offre publiée dans NEXORA.",
     ].filter(Boolean).join("\n");
     formBusinessId = row.id;
@@ -582,6 +859,10 @@ export async function groundedLiveReply(input: {
       media,
       formBusinessId,
       formCategory,
+      selectedOfferId,
+      offerGroup: activeOfferGroup,
+      prefilledData: journey.prefilled_data,
+      journey,
     };
   }
 
@@ -613,6 +894,10 @@ export async function groundedLiveReply(input: {
       media,
       formBusinessId: directForm ? formBusinessId : null,
       formCategory: directForm ? formCategory : null,
+      selectedOfferId,
+      offerGroup: activeOfferGroup,
+      prefilledData: journey.prefilled_data,
+      journey,
       businesses: actionBusinesses,
       interactiveMode: directForm ? "form" : actionBusinesses.length > 0 ? "discover" : "none",
     };
@@ -631,33 +916,22 @@ export async function groundedLiveReply(input: {
     return { id, name, city, commune, category, cover_path: coverPath };
   }));
   if (offerCards.length === 0 && !wantsMedia && businesses.length === 1 && businesses[0]) {
-    const solo = businesses[0];
-    const rpc = rpcForCategory[solo.category];
-    if (rpc) {
-      const items = await input.loadDetails(rpc, solo.id).catch(() => []);
-      for (const item of items.slice(0, 8)) {
-        const name = item["name"];
-        const price = item["price_cents"] ?? item["nightly_cents"];
-        if (typeof name !== "string" || typeof price !== "number" || !Number.isFinite(price)) continue;
-        const priceLabel = `${money.format(price / 100)}${typeof item["nightly_cents"] === "number" ? " / nuit" : ""}`;
-        const description = typeof item["description"] === "string" ? item["description"].trim() : "";
-        const imagePath = typeof item["image_path"] === "string" ? item["image_path"].trim() : "";
-        offerCards.push({
-          id: typeof item["id"] === "string" ? item["id"] : name,
-          name,
-          price_label: priceLabel,
-          description,
-          image_path: imagePath,
-          business_id: solo.id,
-          business_name: solo.name,
-        });
+    const solo = found[0];
+    if (solo) {
+      const group = detectOfferGroupIntent(input.message, solo.category);
+      const unified = await fetchUnifiedOffers(solo, group);
+      offerCards = buildOfferCards(unified, solo);
+      activeOfferGroup = group;
+      if (offerCards.length > 0 && !formBusinessId) {
+        formBusinessId = solo.id;
+        formCategory = solo.category;
       }
     }
   }
   const interactiveMode: "form" | "media_carousel" | "offers_carousel" | "details" | "discover" | "none" =
     wantsMedia
       ? "media_carousel"
-      : offerCards.length >= 2
+      : offerCards.length >= 1
         ? "offers_carousel"
         : intent === "details"
           ? "details"
@@ -665,6 +939,16 @@ export async function groundedLiveReply(input: {
             ? "discover"
             : "none";
 
+  const activeBiz = found.length === 1 && found[0]
+    ? {
+        name: found[0].name,
+        category: found[0].category,
+        city: found[0].city,
+        commune: found[0].commune,
+        guidance: activeBusinessGuidance,
+        knowledge: activeBusinessKnowledge,
+      }
+    : null;
   const composed = await composeReply({
     apiKey: input.apiKey,
     message: input.message,
@@ -672,11 +956,28 @@ export async function groundedLiveReply(input: {
     instructions: operatorInstructions,
     snippet,
     facts,
+    business: activeBiz,
+    journey,
+    offerCount: offerCards.length,
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
   });
   const usage = mergeUsage(mergeUsage(classify.usage, actionUsage), composed.usage);
   if (composed.error || !composed.configured) {
-    return { ...composed, text: formatForWhatsApp(composed.text || facts.slice(0, 900)), usage, media, formBusinessId, formCategory, businesses, offers: offerCards, interactiveMode };
+    return {
+      ...composed,
+      text: formatForWhatsApp(composed.text || facts.slice(0, 900)),
+      usage,
+      media,
+      formBusinessId,
+      formCategory,
+      selectedOfferId,
+      offerGroup: activeOfferGroup,
+      prefilledData: journey.prefilled_data,
+      journey,
+      businesses,
+      offers: offerCards,
+      interactiveMode,
+    };
   }
   const text = formatForWhatsApp(composed.text.trim() || facts.slice(0, 900));
   return {
@@ -688,6 +989,10 @@ export async function groundedLiveReply(input: {
     media,
     formBusinessId,
     formCategory,
+    selectedOfferId,
+    offerGroup: activeOfferGroup,
+    prefilledData: journey.prefilled_data,
+    journey,
     businesses,
     offers: offerCards,
     interactiveMode,

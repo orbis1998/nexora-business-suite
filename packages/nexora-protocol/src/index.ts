@@ -42,3 +42,32 @@ export { pendingWhatsappProvider } from "./whatsapp-provider.ts";
 export type { ProviderHealth, WhatsappProvider } from "./whatsapp-provider.ts";
 export { presentApprovedCatalog, renderInteractive, replyId } from "./interactive.ts";
 export type { AiPresentation, CatalogRow, RenderedMessage } from "./interactive.ts";
+export {
+  JOURNEY_STATES,
+  MOBILE_MONEY_OPERATORS,
+  NEXORA_LEVEL_1_CORE,
+  buildLayeredInstructions,
+  buildOfferActionLabel,
+  decodeOfferSelectionId,
+  defaultFormSchemaForCategory,
+  detectOfferGroupIntent,
+  encodeOfferSelectionId,
+  extractPrefilledData,
+  initialJourney,
+  transitionJourney,
+} from "./journey.ts";
+export type {
+  CommunicationChannel,
+  FormField,
+  FormFieldCondition,
+  FormFieldType,
+  FormSchema,
+  FormSection,
+  JourneyEvent,
+  JourneyPrefill,
+  JourneySnapshot,
+  JourneyState,
+  LayeredInstructionInput,
+  OfferGroup,
+  UnifiedCatalogOffer,
+} from "./journey.ts";

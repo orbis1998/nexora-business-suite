@@ -1,4 +1,4 @@
-import { AI_WAITING, assistantReadiness, listenHost, requireService, startService, writeJson } from "../../../packages/nexora-protocol/src/index.ts";
+import { AI_WAITING, assistantReadiness, listenHost, requireService, startService, writeJson, type JourneySnapshot, type OfferGroup, type UnifiedCatalogOffer } from "../../../packages/nexora-protocol/src/index.ts";
 import { mintRealtimeClientSecret, REALTIME_MODEL, redactSecrets } from "../../../packages/nexora-protocol/src/call.ts";
 import { answerEstablishmentSearch, conversationApiKey, fetchApprovedBusinesses, type ApprovedEstablishment } from "../../../packages/nexora-protocol/src/conversation.ts";
 import { deploymentRevision, isRailway } from "../../../packages/nexora-protocol/src/health.ts";
@@ -133,6 +133,47 @@ function supabaseRead() {
   };
 }
 
+function buildCatalogLoaders(env: { supabaseUrl?: string; anonKey?: string }) {
+  return {
+    async loadDetails(rpc: string, id: string) {
+      if (!env.supabaseUrl || !env.anonKey) throw new Error("Registre indisponible");
+      const response = await fetch(`${env.supabaseUrl.replace(/\/$/, "")}/rest/v1/rpc/${rpc}`, {
+        method: "POST",
+        headers: { apikey: env.anonKey, Authorization: `Bearer ${env.anonKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ p_business_id: id }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) throw new Error("Offres indisponibles");
+      const payload = await response.json() as unknown;
+      return Array.isArray(payload) ? payload as Record<string, unknown>[] : [];
+    },
+    async loadCatalogOffers(businessId: string, offerGroup: OfferGroup): Promise<UnifiedCatalogOffer[]> {
+      if (!env.supabaseUrl || !env.anonKey) return [];
+      const response = await fetch(`${env.supabaseUrl.replace(/\/$/, "")}/rest/v1/rpc/get_public_business_catalog`, {
+        method: "POST",
+        headers: { apikey: env.anonKey, Authorization: `Bearer ${env.anonKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ p_business_id: businessId, p_offer_group: offerGroup || null }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) return [];
+      const payload = await response.json() as unknown;
+      return Array.isArray(payload) ? payload as UnifiedCatalogOffer[] : [];
+    },
+    async loadKnowledge(businessId?: string, category?: string) {
+      if (!env.supabaseUrl || !env.anonKey) return [];
+      const response = await fetch(`${env.supabaseUrl.replace(/\/$/, "")}/rest/v1/rpc/get_published_knowledge`, {
+        method: "POST",
+        headers: { apikey: env.anonKey, Authorization: `Bearer ${env.anonKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ p_business_id: businessId ?? null, p_category: category ?? null }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) return [];
+      const payload = await response.json() as unknown;
+      return Array.isArray(payload) ? payload as Record<string, unknown>[] : [];
+    },
+  };
+}
+
 async function liveReply(req: IncomingMessage, res: ServerResponse) {
   const apiKey = conversationApiKey(process.env);
   if (!assistantReadiness(apiKey).configured || !apiKey) {
@@ -152,6 +193,9 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
     const customerBookings = Array.isArray(body["customer_bookings"])
       ? body["customer_bookings"].filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object")
       : [];
+    const journey = body["journey"] && typeof body["journey"] === "object" ? body["journey"] as JourneySnapshot : null;
+    const selectedOfferId = typeof body["selected_offer_id"] === "string" ? body["selected_offer_id"] : null;
+    const loaders = buildCatalogLoaders(env);
     const reply = await groundedLiveReply({
       apiKey,
       message,
@@ -161,34 +205,14 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
       catalog,
       allowActions: body["allow_actions"] === true,
       customerBookings,
+      journey,
+      channel: "whatsapp_text",
+      selectedOfferId,
+      messageId: typeof body["message_id"] === "string" ? body["message_id"] : undefined,
       publicAppUrl: process.env["PUBLIC_APP_URL"]?.trim() || process.env["VITE_PUBLIC_APP_URL"]?.trim(),
-      async loadDetails(rpc, id) {
-        stage = "offers";
-        if (!env.supabaseUrl || !env.anonKey) throw new Error("Registre indisponible");
-        const response = await fetch(`${env.supabaseUrl.replace(/\/$/, "")}/rest/v1/rpc/${rpc}`, {
-          method: "POST",
-          headers: { apikey: env.anonKey, Authorization: `Bearer ${env.anonKey}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ p_business_id: id }),
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (!response.ok) throw new Error("Offres indisponibles");
-        const payload = await response.json() as unknown;
-        return Array.isArray(payload) ? payload as Record<string, unknown>[] : [];
-      },
-      async loadKnowledge(businessId, category) {
-        if (!env.supabaseUrl || !env.anonKey) return [];
-        const response = await fetch(`${env.supabaseUrl.replace(/\/$/, "")}/rest/v1/rpc/get_published_knowledge`, {
-          method: "POST",
-          headers: { apikey: env.anonKey, Authorization: `Bearer ${env.anonKey}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ p_business_id: businessId ?? null, p_category: category ?? null }),
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (!response.ok) return [];
-        const payload = await response.json() as unknown;
-        return Array.isArray(payload) ? payload as Record<string, unknown>[] : [];
-      },
+      ...loaders,
     });
-    console.info(`engine:whatsapp-text ${reply.error ? "provider-failed" : "ready"}`);
+    console.info(`engine:whatsapp-text ${reply.error ? "provider-failed" : "ready"} state=${reply.journey?.state ?? "unknown"}`);
     if (reply.error) console.warn(`engine:whatsapp-text provider-error model=${reply.model} ${reply.error.replace(/\s+/g, " ").slice(0, 300)}`);
     writeJson(res, reply.error ? 502 : 200, {
       configured: reply.configured,
@@ -199,6 +223,10 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
       media: reply.media ?? [],
       form_business_id: reply.formBusinessId ?? null,
       form_category: reply.formCategory ?? null,
+      selected_offer_id: reply.selectedOfferId ?? null,
+      offer_group: reply.offerGroup ?? "",
+      prefilled_data: reply.prefilledData ?? {},
+      journey: reply.journey ?? null,
       businesses: reply.businesses ?? [],
       offers: reply.offers ?? [],
       interactive_mode: reply.interactiveMode ?? "none",
@@ -237,6 +265,9 @@ async function voiceNote(req: IncomingMessage, res: ServerResponse) {
     const customerBookings = Array.isArray(body["customer_bookings"])
       ? body["customer_bookings"].filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object")
       : [];
+    const journey = body["journey"] && typeof body["journey"] === "object" ? body["journey"] as JourneySnapshot : null;
+    const loaders = buildCatalogLoaders(env);
+    // Unified journey engine: voice notes feed the EXACT same state machine, carousels & prefilled form!
     const reply = await groundedLiveReply({
       apiKey: conversationApiKey(process.env) || apiKey,
       message: transcript.slice(0, 900),
@@ -244,20 +275,13 @@ async function voiceNote(req: IncomingMessage, res: ServerResponse) {
       instructions: typeof body["instructions"] === "string" ? body["instructions"] : "",
       snippet: readSnippet(body["snippet"]),
       catalog: await loadCatalog(transcript),
-      allowActions: false,
+      allowActions: true,
       customerBookings,
-      actionUnavailableMessage: "Pour enregistrer cette demande de réservation ou de commande, envoyez les détails dans un message écrit.",
-      async loadDetails(rpc, id) {
-        if (!env.supabaseUrl || !env.anonKey) throw new Error("Registre indisponible");
-        const response = await fetch(`${env.supabaseUrl.replace(/\/$/, "")}/rest/v1/rpc/${rpc}`, {
-          method: "POST",
-          headers: { apikey: env.anonKey, Authorization: `Bearer ${env.anonKey}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ p_business_id: id }),
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (!response.ok) throw new Error("Offres indisponibles");
-        return await response.json() as Record<string, unknown>[];
-      },
+      journey,
+      channel: "voice_note",
+      messageId: typeof body["message_id"] === "string" ? body["message_id"] : undefined,
+      publicAppUrl: process.env["PUBLIC_APP_URL"]?.trim() || process.env["VITE_PUBLIC_APP_URL"]?.trim(),
+      ...loaders,
     });
     if (reply.error || !reply.text?.trim()) {
       console.warn("engine:whatsapp-voice-note provider-failed");
@@ -266,7 +290,7 @@ async function voiceNote(req: IncomingMessage, res: ServerResponse) {
     }
     stage = "speech";
     const spoken = await synthesizeSpeech(apiKey, reply.text.slice(0, 900));
-    console.info(`engine:whatsapp-voice-note ready audio=${Boolean(spoken)}`);
+    console.info(`engine:whatsapp-voice-note ready audio=${Boolean(spoken)} state=${reply.journey?.state ?? "unknown"}`);
     writeJson(res, 200, {
       configured: true,
       transcript,
@@ -274,6 +298,15 @@ async function voiceNote(req: IncomingMessage, res: ServerResponse) {
       model: reply.model,
       usage: reply.usage,
       audio: spoken,
+      form_business_id: reply.formBusinessId ?? null,
+      form_category: reply.formCategory ?? null,
+      selected_offer_id: reply.selectedOfferId ?? null,
+      offer_group: reply.offerGroup ?? "",
+      prefilled_data: reply.prefilledData ?? {},
+      journey: reply.journey ?? null,
+      businesses: reply.businesses ?? [],
+      offers: reply.offers ?? [],
+      interactive_mode: reply.interactiveMode ?? "none",
     });
   } catch {
     console.warn(`engine:whatsapp-voice-note ${stage}-failed`);

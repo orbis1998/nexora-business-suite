@@ -12,10 +12,17 @@ import { useSession } from "@/lib/supabase/session";
 
 export const Route = createFileRoute("/dashboard/reservations")({ component: ReservationsPage });
 
-const kinds: Record<string, string> = { table: "Restaurant", hotel: "Hôtel", apartment: "Logement", beauty: "Salon" };
+const kinds: Record<string, string> = {
+  table: "Restaurant",
+  hotel: "Hôtel · Chambre",
+  hotel_space: "Hôtel · Espace / Salle",
+  apartment: "Logement",
+  beauty: "Salon",
+};
 const statusFunctions: Record<string, string> = {
   table: "set_table_reservation_status",
   hotel: "set_hotel_stay_status",
+  hotel_space: "set_space_booking_status",
   apartment: "set_listing_stay_status",
   beauty: "set_appointment_status",
 };
@@ -587,6 +594,19 @@ function ReservationsPage() {
                       <p className="font-medium text-muted-foreground">Demandes particulières du client</p>
                       <p className="mt-1 whitespace-pre-wrap text-foreground">{blank(selected.special_requests)}</p>
                     </div>
+                    {selected.custom_answers && Object.keys(selected.custom_answers).length > 0 ? (
+                      <div className="mt-2 rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs">
+                        <p className="font-semibold text-primary">Réponses au formulaire personnalisé</p>
+                        <div className="mt-1.5 grid gap-1.5 sm:grid-cols-2">
+                          {Object.entries(selected.custom_answers).map(([k, v]) => (
+                            <p key={k}>
+                              <span className="text-muted-foreground">{k.replace(/_/g, " ")} :</span>{" "}
+                              <strong>{Array.isArray(v) ? v.join(", ") : typeof v === "boolean" ? (v ? "Oui" : "Non") : String(v ?? "—")}</strong>
+                            </p>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
                     {selected.internal_notes ? (
                       <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-xs dark:border-amber-900 dark:bg-amber-950/30">
                         <p className="font-medium text-amber-800 dark:text-amber-300">Note interne équipe</p>

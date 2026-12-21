@@ -211,6 +211,7 @@ async function runVoice(
   let busy = false;
   let playback: ReadableStreamDefaultController<Uint8Array>;
   let previous: string | null = null;
+  let activeJourney: import("../../../packages/nexora-protocol/src/journey.ts").JourneySnapshot | null = null;
   let inputTokens = 0;
   let outputTokens = 0;
   const toAi = pcmResampler(16_000, 24_000);
@@ -280,12 +281,20 @@ async function runVoice(
         const transcript = event.transcript.slice(0, 900);
         void backend.context(undefined, peer).then(async (context) => {
           if (!canAnswer(context)) { stop(); return; }
-          const answer = await backend.reply(transcript, { ...context, previous_reply: previous });
+          const answer = await backend.reply(transcript, { ...context, previous_reply: previous }, { journey: activeJourney });
+          if (answer.journey) activeJourney = { ...answer.journey, channel: "voice_call" };
           inputTokens += answer.usage?.input_tokens ?? 0;
           outputTokens += answer.usage?.output_tokens ?? 0;
+          let sentLink = false;
+          if ((answer.interactive_mode === "offers_carousel" || answer.interactive_mode === "form") && backend.sendVisualJourneyLink) {
+            sentLink = await backend.sendVisualJourneyLink(peer, answer).catch(() => false);
+          }
           if (!closed) {
             previous = answer.text || null;
-            say(answer.configured && answer.text ? answer.text : "Je ne peux pas répondre à cette demande pour le moment.");
+            const spokenText = answer.configured && answer.text
+              ? `${answer.text}${sentLink ? " Je viens de vous envoyer la sélection interactive sur votre conversation WhatsApp." : ""}`
+              : "Je ne peux pas répondre à cette demande pour le moment.";
+            say(spokenText);
           }
         }).catch(() => { if (!closed) say("Je ne peux pas répondre à cette demande pour le moment."); });
       }
