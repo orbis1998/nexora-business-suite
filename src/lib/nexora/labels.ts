@@ -31,12 +31,14 @@ export function bookingStatusLabel(status: string, viewedAt?: string | null) {
 
 export function displayWhatsAppContact(phone?: string | null, waId?: string | null) {
   const digits = (phone ?? "").replace(/\D/g, "");
-  if (digits.length >= 8) return { label: `+${digits}`, href: `https://wa.me/${digits}` };
-  if (waId && /@c\.us$/i.test(waId)) {
+  const lidLocal = waId && /@lid$/i.test(waId) ? (waId.split("@")[0] ?? "").replace(/\D/g, "") : "";
+  const isFakeLidPhone = Boolean(lidLocal && digits === lidLocal);
+  if (digits.length >= 8 && !isFakeLidPhone) return { label: `+${digits}`, href: `https://wa.me/${digits}` };
+  if (waId && /@(?:c\.us|s\.whatsapp\.net)$/i.test(waId)) {
     const local = waId.split("@")[0] ?? "";
     if (/^\d{8,15}$/.test(local)) return { label: `+${local}`, href: `https://wa.me/${local}` };
   }
-  if (waId && waId.trim()) return { label: "WhatsApp lié", href: null };
+  if (waId && waId.trim()) return { label: "WhatsApp privé (ID lié)", href: null };
   return { label: "Non renseigné", href: null };
 }
 

@@ -228,6 +228,8 @@ async function composeReply(input: {
   const instructions = [
     CONVERSATION_RULES,
     "Tu réponds sur WhatsApp en français, clairement et brièvement (1 à 5 phrases) sauf si l'opérateur demande plus de détail.",
+    "Sur WhatsApp, utilise TOUJOURS un seul astérisque *mot* pour le gras (ex: *Exotic*), JAMAIS deux astérisques **mot** ni de titres markdown ###.",
+    "Si le client arrive avec une demande vague sans préciser ce qu'il cherche, demande d'abord son besoin (type d'établissement, quartier, budget ou envie) avant de lister tous les établissements.",
     "Si le client envoie un message court, réponds en une phrase courte, sans ajouter une longue explication ni répéter tout l’historique.",
     "Suis les instructions opérateur ci-dessous quand elles sont compatibles avec les règles NEXORA et les faits vérifiés.",
     "Ne répète pas mot pour mot ton dernier message si le client vient d'apporter une précision.",
@@ -440,26 +442,31 @@ export async function groundedLiveReply(input: {
     }
   } else if (intent === "discover") {
     const geo = extractGeo([input.message, ...snippet.map((turn) => turn.body)].join("\n"), categoryCatalog);
-    const distinctCities = [...new Set(categoryCatalog.map((row) => row.city).filter(Boolean))];
-    if (!geo.city && distinctCities.length > 1 && categoryCatalog.length > 6) {
-      const label = requestedCategory ? (categoryNamesFr[requestedCategory] ?? "établissement") : "établissement";
-      facts = `Avec plaisir ! Dans quelle ville souhaitez-vous trouver un ${label} ? (${distinctCities.slice(0, 6).join(", ")})`;
+    if (!requestedCategory && !geo.city && !geo.commune && currentMatches.length === 0) {
+      found = [];
+      facts = "Demande d'abord brièvement au client ce qu'il recherche (restaurant, hôtel, logement ou salon de beauté, et le quartier souhaité) avant de lister tous les établissements.";
     } else {
-      let scoped = geo.city
-        ? categoryCatalog.filter((row) => normalize(row.city) === normalize(geo.city!))
-        : categoryCatalog;
-      if (!geo.commune) {
-        const communes = [...new Set(scoped.map((row) => row.commune).filter(Boolean))];
-        if (communes.length > 1 && scoped.length > 6) {
-          facts = `Dans quelle commune ou quel quartier${geo.city ? ` de ${geo.city}` : ""} souhaitez-vous aller ? (${communes.slice(0, 6).join(", ")})`;
+      const distinctCities = [...new Set(categoryCatalog.map((row) => row.city).filter(Boolean))];
+      if (!geo.city && distinctCities.length > 1 && categoryCatalog.length > 6) {
+        const label = requestedCategory ? (categoryNamesFr[requestedCategory] ?? "établissement") : "établissement";
+        facts = `Avec plaisir ! Dans quelle ville souhaitez-vous trouver un ${label} ? (${distinctCities.slice(0, 6).join(", ")})`;
+      } else {
+        let scoped = geo.city
+          ? categoryCatalog.filter((row) => normalize(row.city) === normalize(geo.city!))
+          : categoryCatalog;
+        if (!geo.commune) {
+          const communes = [...new Set(scoped.map((row) => row.commune).filter(Boolean))];
+          if (communes.length > 1 && scoped.length > 6) {
+            facts = `Dans quelle commune ou quel quartier${geo.city ? ` de ${geo.city}` : ""} souhaitez-vous aller ? (${communes.slice(0, 6).join(", ")})`;
+          } else {
+            found = scoped.slice(0, 6);
+            facts = listEstablishments(found) || policy.none;
+          }
         } else {
+          scoped = scoped.filter((row) => normalize(row.commune) === normalize(geo.commune!));
           found = scoped.slice(0, 6);
           facts = listEstablishments(found) || policy.none;
         }
-      } else {
-        scoped = scoped.filter((row) => normalize(row.commune) === normalize(geo.commune!));
-        found = scoped.slice(0, 6);
-        facts = listEstablishments(found) || policy.none;
       }
     }
   } else if (intent === "none") facts = policy.none;
@@ -564,23 +571,25 @@ export async function groundedLiveReply(input: {
     };
   }
 
-  // Send the booking/order form directly when the establishment is identified instead of interrogating field by field.
+  // Send the booking/order form directly when the establishment is identified — never loop if we just sent it.
   if (intent === "action") {
     const business = clarification?.business;
-    const directForm = Boolean(business && formBusinessId && !clarification?.unavailable);
-    const text = directForm
-      ? `Parfait ! Remplissez directement le formulaire ci-dessous pour finaliser votre demande chez ${business!.name}.`
-      : composeActionClarification({
-          ...(business ? { business } : {}),
-          missingFields: clarification?.missingFields ?? ["intent"],
-          ...(clarification?.unavailable ? { unavailable: true } : {}),
-          ...(clarification?.unavailableText ? { unavailableText: clarification.unavailableText } : {}),
-        });
-    const actionBusinesses = directForm
+    const lastAssistant = [...snippet].reverse().find((t) => t.role !== "client")?.body ?? input.previous;
+    const alreadySentForm = /\b(?:formulaire|remplissez directement)\b/i.test(normalize(lastAssistant));
+    const directForm = Boolean(business && formBusinessId && !clarification?.unavailable && !alreadySentForm);
+    const text = formatForWhatsApp(
+      directForm
+        ? `Parfait ! Remplissez directement le formulaire ci-dessous pour finaliser votre demande chez *${business!.name}*.`
+        : composeActionClarification({
+            ...(business ? { business } : {}),
+            missingFields: clarification?.missingFields ?? ["intent"],
+            ...(clarification?.unavailable ? { unavailable: true } : {}),
+            ...(clarification?.unavailableText ? { unavailableText: clarification.unavailableText } : {}),
+          }),
+    );
+    const actionBusinesses = directForm || business
       ? []
-      : business
-        ? []
-        : categoryCatalog.slice(0, 6).map(({ id, name, city, commune, category }) => ({ id, name, city, commune, category }));
+      : categoryCatalog.slice(0, 6).map(({ id, name, city, commune, category }) => ({ id, name, city, commune, category }));
     return {
       configured: true,
       text,
@@ -588,8 +597,8 @@ export async function groundedLiveReply(input: {
       error: null,
       usage: mergeUsage(classify.usage, actionUsage),
       media,
-      formBusinessId,
-      formCategory,
+      formBusinessId: directForm ? formBusinessId : null,
+      formCategory: directForm ? formCategory : null,
       businesses: actionBusinesses,
       interactiveMode: directForm ? "form" : actionBusinesses.length > 0 ? "discover" : "none",
     };
@@ -621,9 +630,9 @@ export async function groundedLiveReply(input: {
   });
   const usage = mergeUsage(mergeUsage(classify.usage, actionUsage), composed.usage);
   if (composed.error || !composed.configured) {
-    return { ...composed, text: composed.text || facts.slice(0, 900), usage, media, formBusinessId, formCategory, businesses, interactiveMode };
+    return { ...composed, text: formatForWhatsApp(composed.text || facts.slice(0, 900)), usage, media, formBusinessId, formCategory, businesses, interactiveMode };
   }
-  const text = composed.text.trim() || facts.slice(0, 900);
+  const text = formatForWhatsApp(composed.text.trim() || facts.slice(0, 900));
   return {
     configured: true,
     text,
@@ -636,6 +645,13 @@ export async function groundedLiveReply(input: {
     businesses,
     interactiveMode,
   };
+}
+
+function formatForWhatsApp(value: string) {
+  return value
+    .replace(/\*\*([^*]+)\*\*/g, "*$1*")
+    .replace(/^#{1,6}\s+(.+)$/gm, "*$1*")
+    .trim();
 }
 
 function mergeUsage(

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
+import { FormCustomizationPanel } from "@/components/nexora/form-config-panel";
 import { Panel, StatusPill, fieldClass } from "@/components/nexora/ui";
 import { Button } from "@/components/ui/button";
 import {
@@ -99,10 +100,15 @@ const orderFlow: Record<string, string[]> = {
 };
 
 export function BusinessWorkspace({ businessId, category, timezone }: { businessId: string; category: Category; timezone: string }) {
-  if (category === "restaurant") return <RestaurantWorkspace businessId={businessId} />;
-  if (category === "hotel") return <HotelWorkspace businessId={businessId} />;
-  if (category === "apartment") return <ApartmentWorkspace businessId={businessId} />;
-  return <BeautyWorkspace businessId={businessId} timezone={timezone} />;
+  return (
+    <div className="grid gap-6">
+      <FormCustomizationPanel businessId={businessId} category={category} />
+      {category === "restaurant" ? <RestaurantWorkspace businessId={businessId} /> : null}
+      {category === "hotel" ? <HotelWorkspace businessId={businessId} /> : null}
+      {category === "apartment" ? <ApartmentWorkspace businessId={businessId} /> : null}
+      {category === "beauty" ? <BeautyWorkspace businessId={businessId} timezone={timezone} /> : null}
+    </div>
+  );
 }
 
 function RestaurantWorkspace({ businessId }: { businessId: string }) {

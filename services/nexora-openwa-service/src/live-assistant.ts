@@ -182,6 +182,7 @@ export async function attachLiveAssistant(
     }
   }
   function phoneFromChat(chat: string) {
+    if (!/@(?:c\.us|s\.whatsapp\.net)$/i.test(chat)) return "";
     const local = chat.split("@")[0] ?? "";
     return /^\d{8,15}$/.test(local) ? local : "";
   }
@@ -378,7 +379,7 @@ export async function attachLiveAssistant(
         }
       }
       if (!reply?.configured || !reply.text?.trim()) { console.warn("openwa:text-empty-reply"); return; }
-      let outboundText = reply.text;
+      let outboundText = reply.text.replace(/\*\*([^*]+)\*\*/g, "*$1*").replace(/^#{1,6}\s+(.+)$/gm, "*$1*");
       const appUrl = (
         env["PUBLIC_APP_URL"] || env["VITE_PUBLIC_APP_URL"] || env["APP_URL"] || env["SITE_URL"] || ""
       ).trim().replace(/\/+$/, "");
@@ -432,55 +433,18 @@ export async function attachLiveAssistant(
           }
 
           if (!audioOut && interactiveMode === "form") {
-            const cat = reply.form_category || "restaurant";
-            const formBody = generatedFormUrl
-              ? `${outboundText.trim()}\n\n👉 Formulaire complet : ${generatedFormUrl}`
-              : outboundText.trim();
-            if (client.sendInteractive) {
-              const questions = buildCategoryFormQuestions(cat);
-              const renderedForm = renderInteractive({
-                kind: "form",
-                conversationId: convKey,
-                body: formBody.slice(0, 1000),
-                questions,
-              });
-              result = await trySendInteractive(renderedForm, "booking-form");
-            }
-            if (!result) {
-              outboundText = generatedFormUrl
-                ? formBody
-                : `${outboundText.trim()}\n\nIndiquez en un seul message : votre nom, la date, l’heure et le nombre de personnes.`;
-            }
-          } else if (!audioOut && interactiveMode === "media_carousel" && mediaItems.length > 0 && client.sendInteractive) {
-            const imageEntries = mediaItems.filter((item) => item.media_type !== "video");
-            const signedImages = (await Promise.all(imageEntries.map(async (item) => ({
-              caption: item.caption || businesses[0]?.name || "Photo",
-              url: await signStoragePath(item.path),
-            })))).filter((entry): entry is { caption: string; url: string } =>
-              Boolean(entry.url && /^https:\/\/.+/i.test(entry.url)),
-            );
-            if (signedImages.length >= 2) {
-              const rendered = renderInteractive({
-                kind: "carousel",
-                conversationId: convKey,
-                body: outboundText.slice(0, 1000),
-                cards: signedImages.slice(0, 5).map((img, idx) => ({
-                  body: img.caption.slice(0, 200),
-                  imageUrl: img.url,
-                  choices: [{ key: `bm${idx}`, label: "Réserver" }],
-                })),
-              });
-              result = await trySendInteractive(rendered, "media-carousel");
-              if (result) imagesSentInCarousel = true;
-            }
-            if (!result && businesses[0]) {
+            outboundText = generatedFormUrl
+              ? `${outboundText.trim()}\n\n👉 Ouvrir le formulaire : ${generatedFormUrl}`
+              : `${outboundText.trim()}\n\nIndiquez en un seul message : votre nom, votre téléphone, la date, l’heure et le nombre de personnes.`;
+          } else if (!audioOut && interactiveMode === "media_carousel" && mediaItems.length > 0) {
+            if (businesses[0] && client.sendInteractive) {
               const renderedBtn = renderInteractive({
                 kind: "buttons",
                 conversationId: convKey,
                 body: outboundText.slice(0, 1000),
                 choices: [{ key: `bk${businesses[0].id.slice(0, 6)}`, label: "Réserver" }],
               });
-              result = await trySendInteractive(renderedBtn, "media-fallback-btn");
+              result = await trySendInteractive(renderedBtn, "media-reserve-btn");
             }
           } else if (!audioOut && interactiveMode !== "none" && businesses.length > 0 && client.sendInteractive) {
             if (businesses.length === 1 && businesses[0]) {

@@ -1,9 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { Calendar, Clock, Download, ExternalLink, MessageSquare, Pencil, Phone, Search, Sparkles, User, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { PageHeader, Panel, StatusPill, fieldClass } from "@/components/nexora/ui";
 import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { fetchMyBusinesses, type BusinessSummary } from "@/lib/nexora/api";
 import { bookingStatusLabel, displayWhatsAppContact, labelOf, bookingLabels } from "@/lib/nexora/labels";
 import { callRpc, fetchMemberReservations, type ReservationRow } from "@/lib/nexora/workspace-api";
@@ -38,6 +39,7 @@ function ReservationsPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<ReservationRow | null>(null);
+  const [popupTab, setPopupTab] = useState<"details" | "edit" | "note">("details");
   const [noteDraft, setNoteDraft] = useState("");
   const [edit, setEdit] = useState({
     reserved_on: "",
@@ -49,10 +51,13 @@ function ReservationsPage() {
     special_requests: "",
   });
 
-  const newCount = useMemo(
-    () => rows.filter((row) => row.status === "pending" && !row.viewed_at).length,
-    [rows],
-  );
+  const stats = useMemo(() => {
+    const pending = rows.filter((r) => r.status === "pending").length;
+    const unread = rows.filter((r) => r.status === "pending" && !r.viewed_at).length;
+    const confirmed = rows.filter((r) => r.status === "confirmed").length;
+    const closed = rows.filter((r) => r.status === "cancelled" || r.status === "refused" || r.status === "no_show").length;
+    return { total: rows.length, pending, unread, confirmed, closed };
+  }, [rows]);
 
   async function reload(nextOffset = offset) {
     if (!businessId) return;
@@ -94,7 +99,7 @@ function ReservationsPage() {
     if (!fn) return;
     try {
       await callRpc(fn, { p_id: row.id, p_status: nextStatus });
-      toast.success("Statut mis à jour");
+      toast.success("Statut mis à jour — le client est notifié automatiquement sur WhatsApp");
       await reload();
       const refreshed = await fetchMemberReservations(businessId, status, offset, { query, kind, from: from || undefined, to: to || undefined });
       setSelected(refreshed.find((item) => item.id === row.id) ?? null);
@@ -117,6 +122,7 @@ function ReservationsPage() {
 
   async function openRow(row: ReservationRow) {
     setSelected(row);
+    setPopupTab("details");
     setNoteDraft(row.internal_notes ?? "");
     fillEdit(row);
     if (row.kind === "table" && !row.viewed_at) {
@@ -147,6 +153,7 @@ function ReservationsPage() {
       const next = refreshed.find((item) => item.id === selected.id) ?? null;
       setSelected(next);
       if (next) fillEdit(next);
+      setPopupTab("details");
     } catch (caught) {
       toast.error(caught instanceof Error ? caught.message : "Modification impossible");
     }
@@ -156,7 +163,7 @@ function ReservationsPage() {
     if (!selected || selected.kind !== "table") return;
     try {
       await callRpc("member_set_reservation_note", { p_id: selected.id, p_kind: "table", p_note: noteDraft });
-      toast.success("Note enregistrée");
+      toast.success("Note interne enregistrée");
       await reload();
     } catch (caught) {
       toast.error(caught instanceof Error ? caught.message : "Enregistrement impossible");
@@ -164,15 +171,17 @@ function ReservationsPage() {
   }
 
   function exportCsv() {
-    const header = ["reference", "type", "client", "phone", "date", "heure", "personnes", "statut", "created_at"];
+    const header = ["reference", "type", "client", "phone", "date", "heure", "personnes", "occasion", "demandes", "statut", "created_at"];
     const lines = rows.map((row) => [
       row.reference ?? "",
       kinds[row.kind] ?? row.kind,
       row.customer_name,
-      row.customer_phone ?? "",
+      displayWhatsAppContact(row.customer_phone, row.customer_wa_id).label,
       row.reserved_on ?? "",
       row.reserved_at ?? "",
       row.guests ?? "",
+      row.occasion ?? "",
+      row.special_requests || row.notes || "",
       row.status,
       row.created_at,
     ].map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","));
@@ -188,206 +197,349 @@ function ReservationsPage() {
   const contact = selected ? displayWhatsAppContact(selected.customer_phone, selected.customer_wa_id) : null;
 
   return (
-    <div>
+    <div className="space-y-6">
       <PageHeader
         title="Réservations"
-        description="Demandes structurées adressées à vos établissements. Confirmez uniquement après vérification du planning."
+        description="Cliquez sur une demande pour ouvrir la fiche complète, vérifier les détails client et confirmer en un clic."
+        actions={(
+          <div className="flex flex-wrap items-center gap-2">
+            {businesses.length > 1 ? (
+              <select
+                aria-label="Choisir un établissement"
+                className={fieldClass}
+                value={businessId}
+                onChange={(event) => setBusinessId(event.target.value)}
+              >
+                {businesses.map((business) => <option key={business.id} value={business.id}>{business.name}</option>)}
+              </select>
+            ) : null}
+            <Button type="button" variant="outline" onClick={() => exportCsv()} disabled={rows.length === 0}>
+              <Download className="mr-1.5 h-4 w-4" />Exporter CSV
+            </Button>
+          </div>
+        )}
       />
-      <div className="mb-4 flex flex-wrap items-end gap-3">
-        {businesses.length > 1 ? (
-          <label className="grid gap-1 text-sm">
-            <span>Établissement</span>
-            <select className={fieldClass} value={businessId} onChange={(event) => setBusinessId(event.target.value)}>
-              {businesses.map((business) => <option key={business.id} value={business.id}>{business.name}</option>)}
-            </select>
+
+      {/* KPI Strip */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Panel className="p-4">
+          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Affichées</p>
+          <p className="mt-1 text-2xl font-semibold">{stats.total}</p>
+        </Panel>
+        <Panel className="p-4">
+          <p className="text-xs font-medium uppercase tracking-wide text-amber-600 dark:text-amber-400">En attente</p>
+          <p className="mt-1 text-2xl font-semibold">
+            {stats.pending}
+            {stats.unread > 0 ? <span className="ml-2 rounded-full bg-primary/15 px-2 py-0.5 text-xs font-medium text-primary">{stats.unread} nouvelle(s)</span> : null}
+          </p>
+        </Panel>
+        <Panel className="p-4">
+          <p className="text-xs font-medium uppercase tracking-wide text-emerald-600 dark:text-emerald-400">Confirmées</p>
+          <p className="mt-1 text-2xl font-semibold">{stats.confirmed}</p>
+        </Panel>
+        <Panel className="p-4">
+          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Annulées / Refusées</p>
+          <p className="mt-1 text-2xl font-semibold">{stats.closed}</p>
+        </Panel>
+      </div>
+
+      {/* Filters */}
+      <Panel className="space-y-3 p-4">
+        <div className="flex flex-wrap gap-1.5">
+          {[
+            ["", "Toutes"],
+            ["pending", "En attente"],
+            ["confirmed", "Confirmées"],
+            ["completed", "Terminées"],
+            ["cancelled", "Annulées"],
+            ["refused", "Refusées"],
+          ].map(([key, label]) => (
+            <Button
+              key={key || "all"}
+              type="button"
+              size="sm"
+              variant={status === key ? "default" : "outline"}
+              onClick={() => setStatus(key)}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-3 h-4 w-4 text-muted-foreground" />
+            <input
+              className={`${fieldClass} w-full pl-9`}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Nom, téléphone, référence…"
+            />
           </label>
-        ) : null}
-        <label className="grid gap-1 text-sm">
-          <span>Recherche</span>
-          <input className={fieldClass} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Nom, téléphone, référence" />
-        </label>
-        <label className="grid gap-1 text-sm">
-          <span>Type</span>
           <select className={fieldClass} value={kind} onChange={(event) => setKind(event.target.value)}>
-            <option value="">Tous</option>
+            <option value="">Tous les types</option>
             {Object.entries(kinds).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select>
-        </label>
-        <label className="grid gap-1 text-sm">
-          <span>Statut</span>
-          <select className={fieldClass} value={status} onChange={(event) => setStatus(event.target.value)}>
-            <option value="">Tous les statuts</option>
-            {Object.entries(bookingLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-          </select>
-        </label>
-        <label className="grid gap-1 text-sm">
-          <span>Du</span>
-          <input type="date" className={fieldClass} value={from} onChange={(event) => setFrom(event.target.value)} />
-        </label>
-        <label className="grid gap-1 text-sm">
-          <span>Au</span>
-          <input type="date" className={fieldClass} value={to} onChange={(event) => setTo(event.target.value)} />
-        </label>
-        <Button type="button" variant="outline" onClick={() => exportCsv()} disabled={rows.length === 0}>Exporter CSV</Button>
-        {newCount > 0 ? <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-medium text-primary">{newCount} nouvelle(s)</span> : null}
-      </div>
-      {error ? <p className="mb-4 text-sm text-destructive">{error}</p> : null}
-      <Panel className="overflow-x-auto">
-        {loading ? <p className="text-sm text-muted-foreground">Chargement des demandes…</p> : rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Aucune réservation enregistrée pour cet établissement.</p>
-        ) : (
-          <table className="w-full min-w-[1100px] text-sm">
-            <thead>
-              <tr>
-                {["Réf.", "Type", "Client", "WhatsApp", "Date", "Heure", "Pers.", "Table / préf.", "Demandes", "Statut", "Créée", "Actions"].map((header) => (
-                  <th key={header} className="py-2 pr-3 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground">{header}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => {
-                const wa = displayWhatsAppContact(row.customer_phone, row.customer_wa_id);
-                return (
-                  <tr key={row.id} className="cursor-pointer border-t border-border hover:bg-muted/40" onClick={() => void openRow(row)}>
-                    <td className="py-3 pr-3 font-medium">{blank(row.reference)}</td>
-                    <td className="py-3 pr-3">{kinds[row.kind] ?? row.kind}</td>
-                    <td className="py-3 pr-3">
-                      <div>{row.customer_name}</div>
-                      {row.status === "pending" && !row.viewed_at ? <div className="text-xs text-primary">Nouvelle</div> : null}
-                    </td>
-                    <td className="py-3 pr-3 text-xs">{wa.label}</td>
-                    <td className="py-3 pr-3">{blank(row.reserved_on)}</td>
-                    <td className="py-3 pr-3">{blank(row.reserved_at)}</td>
-                    <td className="py-3 pr-3">{row.guests ?? "—"}</td>
-                    <td className="py-3 pr-3 text-xs">{blank(row.table_name || row.table_preference)}</td>
-                    <td className="py-3 pr-3 text-xs">{blank(row.special_requests || row.occasion || row.notes)}</td>
-                    <td className="py-3 pr-3"><StatusPill value={bookingStatusLabel(row.status, row.viewed_at)} /></td>
-                    <td className="py-3 pr-3 text-xs">{new Date(row.created_at).toLocaleString("fr-FR")}</td>
-                    <td className="py-3 pr-3" onClick={(event) => event.stopPropagation()}>
-                      {row.status === "pending" ? (
-                        <div className="flex flex-wrap gap-2">
-                          <Button type="button" size="sm" onClick={() => void changeStatus(row, "confirmed")}>Confirmer</Button>
-                          {row.kind === "table" ? (
-                            <Button type="button" size="sm" variant="outline" onClick={() => void changeStatus(row, "refused")}>Refuser</Button>
-                          ) : (
-                            <Button type="button" size="sm" variant="outline" onClick={() => void changeStatus(row, "cancelled")}>Annuler</Button>
-                          )}
-                        </div>
-                      ) : row.status === "confirmed" ? (
-                        <Button type="button" size="sm" variant="outline" onClick={() => void changeStatus(row, "cancelled")}>Annuler</Button>
-                      ) : "—"}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-        <div className="mt-4 flex gap-2">
-          <Button type="button" variant="outline" disabled={offset === 0 || loading} onClick={() => void reload(Math.max(0, offset - 40))}>Précédent</Button>
-          <Button type="button" variant="outline" disabled={rows.length < 40 || loading} onClick={() => void reload(offset + 40)}>Suivant</Button>
+          <input type="date" className={fieldClass} value={from} onChange={(event) => setFrom(event.target.value)} aria-label="Date début" />
+          <input type="date" className={fieldClass} value={to} onChange={(event) => setTo(event.target.value)} aria-label="Date fin" />
         </div>
       </Panel>
 
-      <Sheet open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelected(null); }}>
-        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-lg">
+      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+
+      {/* Reservation Cards Grid */}
+      {loading ? (
+        <Panel><p className="text-sm text-muted-foreground">Chargement des réservations…</p></Panel>
+      ) : rows.length === 0 ? (
+        <Panel><p className="text-sm text-muted-foreground">Aucune réservation ne correspond à vos filtres.</p></Panel>
+      ) : (
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {rows.map((row) => {
+            const wa = displayWhatsAppContact(row.customer_phone, row.customer_wa_id);
+            const isUnread = row.status === "pending" && !row.viewed_at;
+            return (
+              <article
+                key={row.id}
+                onClick={() => void openRow(row)}
+                className={`group cursor-pointer rounded-2xl border bg-card p-4 shadow-xs transition hover:border-primary/45 hover:shadow-md ${
+                  isUnread ? "border-primary/50 ring-1 ring-primary/20" : "border-border"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-md bg-secondary px-2 py-0.5 font-mono text-xs font-semibold">
+                        {blank(row.reference)}
+                      </span>
+                      <span className="text-xs text-muted-foreground">{kinds[row.kind] ?? row.kind}</span>
+                      {isUnread ? <span className="rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground">Nouvelle</span> : null}
+                    </div>
+                    <h3 className="mt-2 truncate text-base font-semibold">{row.customer_name}</h3>
+                    <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <Phone className="h-3.5 w-3.5" />
+                      {wa.label}
+                    </p>
+                  </div>
+                  <StatusPill value={bookingStatusLabel(row.status, row.viewed_at)} />
+                </div>
+
+                <div className="mt-3 flex flex-wrap gap-2 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-2 py-1">
+                    <Calendar className="h-3.5 w-3.5" />{blank(row.reserved_on)}
+                  </span>
+                  {row.reserved_at ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-2 py-1">
+                      <Clock className="h-3.5 w-3.5" />{row.reserved_at}
+                    </span>
+                  ) : null}
+                  {row.guests ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-2 py-1">
+                      <Users className="h-3.5 w-3.5" />{row.guests} pers.
+                    </span>
+                  ) : null}
+                </div>
+
+                {(row.occasion || row.special_requests || row.notes || row.table_name || row.seating_preference) ? (
+                  <p className="mt-3 line-clamp-2 rounded-lg bg-secondary/40 px-2.5 py-2 text-xs text-foreground/80">
+                    {[row.occasion, row.seating_preference, row.table_name, row.special_requests || row.notes].filter(Boolean).join(" · ")}
+                  </p>
+                ) : null}
+
+                <div className="mt-4 flex items-center justify-between gap-2 border-t border-border pt-3" onClick={(event) => event.stopPropagation()}>
+                  <span className="text-[11px] text-muted-foreground">
+                    {new Date(row.created_at).toLocaleDateString("fr-FR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}
+                  </span>
+                  <div className="flex gap-1.5">
+                    {row.status === "pending" ? (
+                      <>
+                        <Button type="button" size="sm" onClick={() => void changeStatus(row, "confirmed")}>Confirmer</Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void changeStatus(row, row.kind === "table" ? "refused" : "cancelled")}
+                        >
+                          {row.kind === "table" ? "Refuser" : "Annuler"}
+                        </Button>
+                      </>
+                    ) : (
+                      <Button type="button" size="sm" variant="ghost" onClick={() => void openRow(row)}>Voir détails</Button>
+                    )}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="flex gap-2">
+        <Button type="button" variant="outline" disabled={offset === 0 || loading} onClick={() => void reload(Math.max(0, offset - 40))}>Précédent</Button>
+        <Button type="button" variant="outline" disabled={rows.length < 40 || loading} onClick={() => void reload(offset + 40)}>Suivant</Button>
+      </div>
+
+      {/* Centered Detail Popup Modal */}
+      <Dialog open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelected(null); }}>
+        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
           {selected ? (
-            <div className="space-y-6">
-              <SheetHeader>
-                <SheetTitle>Réservation {blank(selected.reference)}</SheetTitle>
-              </SheetHeader>
-              <section className="space-y-2 text-sm">
-                <h3 className="font-semibold">Client</h3>
-                <p>Nom : {blank(selected.customer_name)}</p>
-                <p>WhatsApp : {contact?.label ?? "Non renseigné"}</p>
-                <p>Identifiant conversation : {blank(selected.customer_wa_id)}</p>
-              </section>
-              <section className="space-y-2 text-sm">
-                <h3 className="font-semibold">Réservation</h3>
-                <p>Type : {kinds[selected.kind] ?? selected.kind}</p>
-                <p>Établissement : {blank(selected.business_name)}</p>
-                <p>Date : {blank(selected.reserved_on)}</p>
-                <p>Heure : {blank(selected.reserved_at)}</p>
-                <p>Personnes : {selected.guests ?? "Non renseigné"}</p>
-                <p>Table : {blank(selected.table_name)}</p>
-                <p>Préférence placement : {blank(selected.seating_preference)}</p>
-                <p>Préférence table : {blank(selected.table_preference || selected.table_zone)}</p>
-                <p>Occasion : {blank(selected.occasion || selected.notes)}</p>
-                <p>Demandes particulières : {blank(selected.special_requests)}</p>
-                <p>Statut : {labelOf(bookingLabels, selected.status)}</p>
-                <p>Source : {blank(selected.source)}</p>
-                <p>Créée le : {new Date(selected.created_at).toLocaleString("fr-FR")}</p>
-              </section>
-              <div className="flex flex-wrap gap-2">
+            <div className="space-y-5">
+              <DialogHeader>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-md bg-secondary px-2.5 py-1 font-mono text-xs font-semibold">
+                    {blank(selected.reference)}
+                  </span>
+                  <StatusPill value={bookingStatusLabel(selected.status, selected.viewed_at)} />
+                  <span className="text-xs text-muted-foreground">
+                    {kinds[selected.kind] ?? selected.kind} · Source : {blank(selected.source)}
+                  </span>
+                </div>
+                <DialogTitle className="mt-2 text-xl">{selected.customer_name}</DialogTitle>
+                <DialogDescription>
+                  Créée le {new Date(selected.created_at).toLocaleString("fr-FR")} · {blank(selected.business_name)}
+                </DialogDescription>
+              </DialogHeader>
+
+              {/* Quick Actions */}
+              <div className="flex flex-wrap gap-2 rounded-xl bg-secondary/40 p-3">
                 {selected.status === "pending" ? (
                   <>
-                    <Button type="button" onClick={() => void changeStatus(selected, "confirmed")}>Confirmer</Button>
+                    <Button type="button" size="sm" onClick={() => void changeStatus(selected, "confirmed")}>Confirmer la demande</Button>
                     {selected.kind === "table" ? (
-                      <Button type="button" variant="outline" onClick={() => void changeStatus(selected, "refused")}>Refuser</Button>
+                      <Button type="button" size="sm" variant="outline" onClick={() => void changeStatus(selected, "refused")}>Refuser</Button>
                     ) : null}
-                    <Button type="button" variant="outline" onClick={() => void changeStatus(selected, "cancelled")}>Annuler</Button>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void changeStatus(selected, "cancelled")}>Annuler</Button>
                   </>
                 ) : null}
                 {selected.status === "confirmed" ? (
                   <>
-                    <Button type="button" onClick={() => void changeStatus(selected, "completed")}>Marquer terminée</Button>
+                    <Button type="button" size="sm" onClick={() => void changeStatus(selected, "completed")}>Marquer terminée</Button>
                     {selected.kind === "table" ? (
-                      <Button type="button" variant="outline" onClick={() => void changeStatus(selected, "no_show")}>Client absent</Button>
+                      <Button type="button" size="sm" variant="outline" onClick={() => void changeStatus(selected, "no_show")}>Client absent</Button>
                     ) : null}
-                    <Button type="button" variant="outline" onClick={() => void changeStatus(selected, "cancelled")}>Annuler</Button>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void changeStatus(selected, "cancelled")}>Annuler</Button>
                   </>
                 ) : null}
                 {contact?.href ? (
-                  <a className="inline-flex h-9 items-center rounded-md bg-secondary px-3 text-sm" href={contact.href} target="_blank" rel="noreferrer">
-                    Contacter sur WhatsApp
+                  <a
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-muted"
+                    href={contact.href}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />Contacter sur WhatsApp
                   </a>
                 ) : null}
               </div>
-              {selected.kind === "table" && (selected.status === "pending" || selected.status === "confirmed") ? (
-                <section className="space-y-2">
-                  <h3 className="font-semibold text-sm">Modifier la réservation</h3>
-                  <label className="grid gap-1 text-sm">
-                    <span>Date</span>
-                    <input className={fieldClass} type="date" value={edit.reserved_on} onChange={(event) => setEdit({ ...edit, reserved_on: event.target.value })} />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    <span>Heure</span>
-                    <input className={fieldClass} type="time" value={edit.reserved_at} onChange={(event) => setEdit({ ...edit, reserved_at: event.target.value })} />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    <span>Personnes</span>
-                    <input className={fieldClass} type="number" min={1} max={40} value={edit.guests} onChange={(event) => setEdit({ ...edit, guests: event.target.value })} />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    <span>Placement</span>
-                    <input className={fieldClass} value={edit.seating_preference} onChange={(event) => setEdit({ ...edit, seating_preference: event.target.value })} />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    <span>Table</span>
-                    <input className={fieldClass} value={edit.table_preference} onChange={(event) => setEdit({ ...edit, table_preference: event.target.value })} />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    <span>Occasion</span>
-                    <input className={fieldClass} value={edit.occasion} onChange={(event) => setEdit({ ...edit, occasion: event.target.value })} />
-                  </label>
+
+              {/* Popup Tabs */}
+              <div className="flex gap-1.5 border-b border-border pb-2">
+                <Button type="button" size="sm" variant={popupTab === "details" ? "default" : "ghost"} onClick={() => setPopupTab("details")}>
+                  <Sparkles className="mr-1.5 h-3.5 w-3.5" />Détails complets
+                </Button>
+                {selected.kind === "table" && (selected.status === "pending" || selected.status === "confirmed") ? (
+                  <Button type="button" size="sm" variant={popupTab === "edit" ? "default" : "ghost"} onClick={() => setPopupTab("edit")}>
+                    <Pencil className="mr-1.5 h-3.5 w-3.5" />Modifier
+                  </Button>
+                ) : null}
+                {selected.kind === "table" ? (
+                  <Button type="button" size="sm" variant={popupTab === "note" ? "default" : "ghost"} onClick={() => setPopupTab("note")}>
+                    <MessageSquare className="mr-1.5 h-3.5 w-3.5" />Note interne
+                  </Button>
+                ) : null}
+              </div>
+
+              {popupTab === "details" ? (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-2.5 rounded-xl border border-border p-4 text-sm">
+                    <h4 className="flex items-center gap-1.5 font-semibold"><User className="h-4 w-4 text-primary" />Client & Contact</h4>
+                    <div className="grid gap-1.5 text-xs">
+                      <p><span className="text-muted-foreground">Nom :</span> <strong>{blank(selected.customer_name)}</strong></p>
+                      <p><span className="text-muted-foreground">Téléphone / WhatsApp :</span> <strong>{contact?.label ?? "Non renseigné"}</strong></p>
+                      <p><span className="text-muted-foreground">Statut :</span> <strong>{labelOf(bookingLabels, selected.status)}</strong></p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5 rounded-xl border border-border p-4 text-sm">
+                    <h4 className="flex items-center gap-1.5 font-semibold"><Calendar className="h-4 w-4 text-primary" />Créneau & Capacité</h4>
+                    <div className="grid gap-1.5 text-xs">
+                      <p><span className="text-muted-foreground">Date :</span> <strong>{blank(selected.reserved_on)}</strong></p>
+                      <p><span className="text-muted-foreground">Heure :</span> <strong>{blank(selected.reserved_at)}</strong></p>
+                      <p><span className="text-muted-foreground">Personnes :</span> <strong>{selected.guests ?? "Non renseigné"}</strong></p>
+                      <p><span className="text-muted-foreground">Table assignée :</span> <strong>{blank(selected.table_name)}</strong></p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5 rounded-xl border border-border p-4 text-sm sm:col-span-2">
+                    <h4 className="font-semibold">Préférences & Demandes spéciales</h4>
+                    <div className="grid gap-2 text-xs sm:grid-cols-2">
+                      <p><span className="text-muted-foreground">Occasion :</span> <strong>{blank(selected.occasion)}</strong></p>
+                      <p><span className="text-muted-foreground">Placement :</span> <strong>{blank(selected.seating_preference)}</strong></p>
+                      <p><span className="text-muted-foreground">Type de table :</span> <strong>{blank(selected.table_preference || selected.table_zone)}</strong></p>
+                      <p><span className="text-muted-foreground">Notes :</span> <strong>{blank(selected.notes)}</strong></p>
+                    </div>
+                    <div className="mt-2 rounded-lg bg-muted/50 p-3 text-xs">
+                      <p className="font-medium text-muted-foreground">Demandes particulières du client</p>
+                      <p className="mt-1 whitespace-pre-wrap text-foreground">{blank(selected.special_requests)}</p>
+                    </div>
+                    {selected.internal_notes ? (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-xs dark:border-amber-900 dark:bg-amber-950/30">
+                        <p className="font-medium text-amber-800 dark:text-amber-300">Note interne équipe</p>
+                        <p className="mt-1 whitespace-pre-wrap">{selected.internal_notes}</p>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : popupTab === "edit" ? (
+                <div className="grid gap-3">
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <label className="grid gap-1 text-sm">
+                      <span>Date</span>
+                      <input className={fieldClass} type="date" value={edit.reserved_on} onChange={(event) => setEdit({ ...edit, reserved_on: event.target.value })} />
+                    </label>
+                    <label className="grid gap-1 text-sm">
+                      <span>Heure</span>
+                      <input className={fieldClass} type="time" value={edit.reserved_at} onChange={(event) => setEdit({ ...edit, reserved_at: event.target.value })} />
+                    </label>
+                    <label className="grid gap-1 text-sm">
+                      <span>Personnes</span>
+                      <input className={fieldClass} type="number" min={1} max={40} value={edit.guests} onChange={(event) => setEdit({ ...edit, guests: event.target.value })} />
+                    </label>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <label className="grid gap-1 text-sm">
+                      <span>Occasion</span>
+                      <input className={fieldClass} value={edit.occasion} onChange={(event) => setEdit({ ...edit, occasion: event.target.value })} />
+                    </label>
+                    <label className="grid gap-1 text-sm">
+                      <span>Placement</span>
+                      <input className={fieldClass} value={edit.seating_preference} onChange={(event) => setEdit({ ...edit, seating_preference: event.target.value })} />
+                    </label>
+                    <label className="grid gap-1 text-sm">
+                      <span>Table</span>
+                      <input className={fieldClass} value={edit.table_preference} onChange={(event) => setEdit({ ...edit, table_preference: event.target.value })} />
+                    </label>
+                  </div>
                   <label className="grid gap-1 text-sm">
                     <span>Demandes particulières</span>
                     <textarea className={fieldClass} rows={3} value={edit.special_requests} onChange={(event) => setEdit({ ...edit, special_requests: event.target.value })} />
                   </label>
                   <Button type="button" onClick={() => void saveEdit()}>Enregistrer les modifications</Button>
-                </section>
-              ) : null}
-              {selected.kind === "table" ? (
-                <section className="space-y-2">
-                  <h3 className="font-semibold text-sm">Note interne</h3>
-                  <textarea className={fieldClass} rows={4} value={noteDraft} onChange={(event) => setNoteDraft(event.target.value)} placeholder="Visible uniquement par l’établissement" />
-                  <Button type="button" onClick={() => void saveNote()}>Enregistrer la note</Button>
-                </section>
-              ) : null}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <textarea
+                    className={fieldClass}
+                    rows={4}
+                    value={noteDraft}
+                    onChange={(event) => setNoteDraft(event.target.value)}
+                    placeholder="Visible uniquement par votre équipe (ex. client VIP, allergie confirmée…)"
+                  />
+                  <Button type="button" onClick={() => void saveNote()}>Enregistrer la note interne</Button>
+                </div>
+              )}
             </div>
           ) : null}
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
