@@ -53,7 +53,8 @@ export type LiveReply = {
   form_business_id?: string | null;
   form_category?: string | null;
   businesses?: { id: string; name: string; city: string; commune: string; category: string; cover_path?: string | null }[];
-  interactive_mode?: "form" | "media_carousel" | "details" | "discover" | "none";
+  offers?: { id: string; name: string; price_label: string; description: string; image_path: string; business_id: string; business_name: string }[];
+  interactive_mode?: "form" | "media_carousel" | "offers_carousel" | "details" | "discover" | "none";
 };
 export type VoiceNoteReply = LiveReply & { transcript?: string; audio?: string | null };
 export type LiveBackend = {
@@ -411,6 +412,7 @@ export async function attachLiveAssistant(
           let result: string | boolean = false;
           let imagesSentInCarousel = false;
           const businesses = !voiceNote && Array.isArray(reply.businesses) ? reply.businesses : [];
+          const offerItems = !voiceNote && Array.isArray(reply.offers) ? reply.offers.slice(0, 6) : [];
           const interactiveMode = reply.interactive_mode ?? (businesses.length > 0 ? "discover" : "none");
           const mediaItems = !voiceNote && Array.isArray(reply.media) ? reply.media.slice(0, 6) : [];
           const convKey = (conversation || "nx").replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || "nx";
@@ -433,9 +435,60 @@ export async function attachLiveAssistant(
           }
 
           if (!audioOut && interactiveMode === "form") {
-            outboundText = generatedFormUrl
-              ? `${outboundText.trim()}\n\n👉 Ouvrir le formulaire : ${generatedFormUrl}`
-              : `${outboundText.trim()}\n\nIndiquez en un seul message : votre nom, votre téléphone, la date, l’heure et le nombre de personnes.`;
+            const cat = reply.form_category || "restaurant";
+            const formBody = generatedFormUrl
+              ? `${outboundText.trim()}\n\n👉 Ouvrir le formulaire complet : ${generatedFormUrl}`
+              : outboundText.trim();
+            if (client.sendInteractive) {
+              const renderedForm = renderInteractive({
+                kind: "form",
+                conversationId: convKey,
+                body: formBody.slice(0, 1000),
+                questions: buildCategoryFormQuestions(cat),
+              });
+              result = await trySendInteractive(renderedForm, "booking-form");
+            }
+            if (!result) {
+              outboundText = generatedFormUrl
+                ? formBody
+                : `${outboundText.trim()}\n\nIndiquez en un seul message : votre nom, votre téléphone, la date, l’heure et le nombre de personnes.`;
+            }
+          } else if (!audioOut && interactiveMode === "offers_carousel" && offerItems.length >= 2 && client.sendInteractive) {
+            const fallbackCover = businesses[0]?.cover_path || "";
+            const signedOffers = (await Promise.all(offerItems.slice(0, 5).map(async (o) => {
+              const path = o.image_path || fallbackCover;
+              const imageUrl = path ? await signStoragePath(path) : null;
+              return { offer: o, imageUrl };
+            }))).filter((entry): entry is { offer: typeof offerItems[number]; imageUrl: string } =>
+              Boolean(entry.imageUrl && /^https:\/\/.+/i.test(entry.imageUrl)),
+            );
+            if (signedOffers.length >= 2) {
+              const renderedCarousel = renderInteractive({
+                kind: "carousel",
+                conversationId: convKey,
+                body: outboundText.slice(0, 1000),
+                cards: signedOffers.map(({ offer: o, imageUrl }, idx) => ({
+                  body: `${o.name} — ${o.price_label}${o.description ? `\n${o.description}` : ""}`.slice(0, 200),
+                  imageUrl,
+                  choices: [{ key: `of${idx}${o.id.slice(0, 4)}`, label: "Réserver" }],
+                })),
+              });
+              result = await trySendInteractive(renderedCarousel, "offers-carousel");
+            }
+            if (!result) {
+              const renderedList = renderInteractive({
+                kind: "list",
+                conversationId: convKey,
+                body: outboundText.slice(0, 1000),
+                buttonLabel: "Voir les offres",
+                rows: offerItems.slice(0, 6).map((o, idx) => ({
+                  key: `ol${idx}${o.id.slice(0, 4)}`,
+                  title: o.name.slice(0, 24),
+                  description: `${o.price_label}${o.description ? ` · ${o.description}` : ""}`.slice(0, 72),
+                })),
+              });
+              result = await trySendInteractive(renderedList, "offers-list");
+            }
           } else if (!audioOut && interactiveMode === "media_carousel" && mediaItems.length > 0) {
             if (businesses[0] && client.sendInteractive) {
               const renderedBtn = renderInteractive({

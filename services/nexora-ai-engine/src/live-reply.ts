@@ -307,7 +307,8 @@ export async function groundedLiveReply(input: {
   formBusinessId?: string | null;
   formCategory?: string | null;
   businesses?: { id: string; name: string; city: string; commune: string; category: string; cover_path?: string | null }[];
-  interactiveMode?: "form" | "media_carousel" | "details" | "discover" | "none";
+  offers?: { id: string; name: string; price_label: string; description: string; image_path: string; business_id: string; business_name: string }[];
+  interactiveMode?: "form" | "media_carousel" | "offers_carousel" | "details" | "discover" | "none";
 }> {
   const snippet = Array.isArray(input.snippet) ? input.snippet : [];
   const currentMatches = findBusinessMentions(input.message, input.catalog);
@@ -315,6 +316,7 @@ export async function groundedLiveReply(input: {
   const actionFollowUp = isActionFollowUp(snippet, input.message);
   const remembered = rememberedBusinesses(snippet, input.catalog, input.message);
   let media: { path: string; media_type: string; caption: string }[] = [];
+  let offerCards: { id: string; name: string; price_label: string; description: string; image_path: string; business_id: string; business_name: string }[] = [];
   let formBusinessId: string | null = null;
   let formCategory: string | null = null;
   const classify = await completeConversation({
@@ -533,7 +535,19 @@ export async function groundedLiveReply(input: {
       const name = item["name"];
       const price = item["price_cents"] ?? item["nightly_cents"];
       if (typeof name !== "string" || typeof price !== "number" || !Number.isFinite(price)) return [];
-      return [`• ${name} : ${money.format(price / 100)}${typeof item["nightly_cents"] === "number" ? " par nuit" : ""}`];
+      const priceLabel = `${money.format(price / 100)}${typeof item["nightly_cents"] === "number" ? " / nuit" : ""}`;
+      const description = typeof item["description"] === "string" ? item["description"].trim() : "";
+      const imagePath = typeof item["image_path"] === "string" ? item["image_path"].trim() : "";
+      offerCards.push({
+        id: typeof item["id"] === "string" ? item["id"] : name,
+        name,
+        price_label: priceLabel,
+        description,
+        image_path: imagePath,
+        business_id: row.id,
+        business_name: row.name,
+      });
+      return [`• ${name} : ${priceLabel}${description ? ` — ${description}` : ""}`];
     });
     facts = [
       `${row.name}${row.commune || row.city ? ` — ${row.commune || row.city}` : ""}`,
@@ -616,8 +630,40 @@ export async function groundedLiveReply(input: {
     } catch { /* cover optional */ }
     return { id, name, city, commune, category, cover_path: coverPath };
   }));
-  const interactiveMode: "form" | "media_carousel" | "details" | "discover" | "none" =
-    wantsMedia ? "media_carousel" : intent === "details" ? "details" : businesses.length > 0 ? "discover" : "none";
+  if (offerCards.length === 0 && !wantsMedia && businesses.length === 1 && businesses[0]) {
+    const solo = businesses[0];
+    const rpc = rpcForCategory[solo.category];
+    if (rpc) {
+      const items = await input.loadDetails(rpc, solo.id).catch(() => []);
+      for (const item of items.slice(0, 8)) {
+        const name = item["name"];
+        const price = item["price_cents"] ?? item["nightly_cents"];
+        if (typeof name !== "string" || typeof price !== "number" || !Number.isFinite(price)) continue;
+        const priceLabel = `${money.format(price / 100)}${typeof item["nightly_cents"] === "number" ? " / nuit" : ""}`;
+        const description = typeof item["description"] === "string" ? item["description"].trim() : "";
+        const imagePath = typeof item["image_path"] === "string" ? item["image_path"].trim() : "";
+        offerCards.push({
+          id: typeof item["id"] === "string" ? item["id"] : name,
+          name,
+          price_label: priceLabel,
+          description,
+          image_path: imagePath,
+          business_id: solo.id,
+          business_name: solo.name,
+        });
+      }
+    }
+  }
+  const interactiveMode: "form" | "media_carousel" | "offers_carousel" | "details" | "discover" | "none" =
+    wantsMedia
+      ? "media_carousel"
+      : offerCards.length >= 2
+        ? "offers_carousel"
+        : intent === "details"
+          ? "details"
+          : businesses.length > 0
+            ? "discover"
+            : "none";
 
   const composed = await composeReply({
     apiKey: input.apiKey,
@@ -630,7 +676,7 @@ export async function groundedLiveReply(input: {
   });
   const usage = mergeUsage(mergeUsage(classify.usage, actionUsage), composed.usage);
   if (composed.error || !composed.configured) {
-    return { ...composed, text: formatForWhatsApp(composed.text || facts.slice(0, 900)), usage, media, formBusinessId, formCategory, businesses, interactiveMode };
+    return { ...composed, text: formatForWhatsApp(composed.text || facts.slice(0, 900)), usage, media, formBusinessId, formCategory, businesses, offers: offerCards, interactiveMode };
   }
   const text = formatForWhatsApp(composed.text.trim() || facts.slice(0, 900));
   return {
@@ -643,6 +689,7 @@ export async function groundedLiveReply(input: {
     formBusinessId,
     formCategory,
     businesses,
+    offers: offerCards,
     interactiveMode,
   };
 }

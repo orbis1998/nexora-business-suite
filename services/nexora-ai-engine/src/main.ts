@@ -200,6 +200,7 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
       form_business_id: reply.formBusinessId ?? null,
       form_category: reply.formCategory ?? null,
       businesses: reply.businesses ?? [],
+      offers: reply.offers ?? [],
       interactive_mode: reply.interactiveMode ?? "none",
     });
   } catch {
