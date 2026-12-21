@@ -231,7 +231,7 @@ function MediaPage() {
           <WhatsAppPlayground
             text={`Voici ${current.name}${current.commune || current.city ? ` (${current.commune || current.city})` : ""}. Souhaitez-vous voir les photos ou réserver ?`}
             businesses={[{ id: current.id, name: current.name, city: current.city, commune: current.commune, category: current.category }]}
-            media={media.map((item) => ({ url: item.url, media_type: item.media_type, caption: item.alt_text || current.name }))}
+            media={media.map((item) => ({ url: item.signed_url, media_type: item.media_type, caption: item.alt_text || current.name }))}
             formCategory={current.category}
             defaultMode={media.length > 0 ? "carousel" : "buttons"}
           />
