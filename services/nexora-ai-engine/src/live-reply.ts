@@ -286,6 +286,8 @@ export async function groundedLiveReply(input: {
   action?: ChannelActionPlan | null;
   media?: { path: string; media_type: string; caption: string }[];
   formBusinessId?: string | null;
+  formCategory?: string | null;
+  businesses?: { id: string; name: string; city: string; commune: string; category: string }[];
 }> {
   const snippet = Array.isArray(input.snippet) ? input.snippet : [];
   const currentMatches = findBusinessMentions(input.message, input.catalog);
@@ -294,6 +296,7 @@ export async function groundedLiveReply(input: {
   const remembered = rememberedBusinesses(snippet, input.catalog, input.message);
   let media: { path: string; media_type: string; caption: string }[] = [];
   let formBusinessId: string | null = null;
+  let formCategory: string | null = null;
   const classify = await completeConversation({
     apiKey: input.apiKey,
     message: JSON.stringify({
@@ -429,6 +432,7 @@ export async function groundedLiveReply(input: {
           missingFields: plan.missingFields.length ? plan.missingFields : ["intent"],
         };
         formBusinessId = business.id;
+        formCategory = business.category;
       }
     }
   } else if (asksForMedia(input.message) && found.length === 1 && found[0]) {
@@ -500,6 +504,7 @@ export async function groundedLiveReply(input: {
       action,
       media,
       formBusinessId,
+      formCategory,
     };
   }
 
@@ -519,8 +524,13 @@ export async function groundedLiveReply(input: {
       usage: mergeUsage(classify.usage, actionUsage),
       media,
       formBusinessId,
+      formCategory,
     };
   }
+
+  const businesses = (intent === "discover" || intent === "details" || intent === "availability") && found.length > 0
+    ? found.slice(0, 6).map(({ id, name, city, commune, category }) => ({ id, name, city, commune, category }))
+    : [];
 
   const composed = await composeReply({
     apiKey: input.apiKey,
@@ -533,7 +543,7 @@ export async function groundedLiveReply(input: {
   });
   const usage = mergeUsage(mergeUsage(classify.usage, actionUsage), composed.usage);
   if (composed.error || !composed.configured) {
-    return { ...composed, text: composed.text || facts.slice(0, 900), usage, media, formBusinessId };
+    return { ...composed, text: composed.text || facts.slice(0, 900), usage, media, formBusinessId, formCategory, businesses };
   }
   const text = composed.text.trim() || facts.slice(0, 900);
   return {
@@ -544,6 +554,8 @@ export async function groundedLiveReply(input: {
     usage,
     media,
     formBusinessId,
+    formCategory,
+    businesses,
   };
 }
 

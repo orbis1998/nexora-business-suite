@@ -1,6 +1,7 @@
 import { isRailway } from "../../../packages/nexora-protocol/src/health.ts";
 import { createHash } from "node:crypto";
 import { assertAllowedTool, type ChannelActionPlan } from "../../../packages/nexora-protocol/src/tools.ts";
+import { renderInteractive, type InteractiveDocument } from "../../../packages/nexora-protocol/src/interactive.ts";
 import { engineLink } from "./engine-link.ts";
 import { countEvent, startHeartbeat } from "./diagnostics.ts";
 import { patchCallReadiness } from "./call-readiness.ts";
@@ -22,6 +23,7 @@ type TextClient = {
   sendPtt?(chat: string, file: string): Promise<string | boolean>;
   sendImage?(chat: string, url: string, caption?: string): Promise<string | boolean>;
   sendFile?(chat: string, url: string, filename?: string, caption?: string): Promise<string | boolean>;
+  sendInteractive?(chat: string, content: InteractiveDocument): Promise<string | boolean>;
   getConnectionState?: () => Promise<unknown>;
   onStateChanged?: (cb: (state: unknown) => void) => unknown;
 };
@@ -45,6 +47,8 @@ export type LiveReply = {
   action?: ChannelActionPlan | null;
   media?: { path: string; media_type: string; caption: string }[];
   form_business_id?: string | null;
+  form_category?: string | null;
+  businesses?: { id: string; name: string; city: string; commune: string; category: string }[];
 };
 export type VoiceNoteReply = LiveReply & { transcript?: string; audio?: string | null };
 export type LiveBackend = {
@@ -346,16 +350,16 @@ export async function attachLiveAssistant(
       }
       if (!reply?.configured || !reply.text?.trim()) { console.warn("openwa:text-empty-reply"); return; }
       let outboundText = reply.text;
+      const appUrl = (env["PUBLIC_APP_URL"] || env["VITE_PUBLIC_APP_URL"] || "").replace(/\/+$/, "");
       if (reply.form_business_id && !voiceNote) {
         try {
           const token = await sql<string | null>("create_booking_form_token", {
             p_business_id: reply.form_business_id,
-            p_category: "restaurant",
+            p_category: reply.form_category || "restaurant",
             p_customer_wa_id: chat,
             p_customer_phone: phoneFromChat(chat),
             p_conversation_id: conversation,
           });
-          const appUrl = (env["PUBLIC_APP_URL"] || env["VITE_PUBLIC_APP_URL"] || "").replace(/\/+$/, "");
           if (token && appUrl) {
             outboundText = `${outboundText.trim()}\n\nVous pouvez aussi compléter ce formulaire sécurisé : ${appUrl}/r/${token}`;
           }
@@ -367,9 +371,51 @@ export async function attachLiveAssistant(
         if (!canAnswer(latest)) { console.info(`openwa:text-paused ${assistantPauseReason(latest)}`); return; }
         try {
           const audioOut = voiceNote && "audio" in reply ? reply.audio : null;
-          const result = audioOut && client.sendPtt
-            ? await client.sendPtt(chat, audioOut)
-            : await client.sendText(chat, outboundText.slice(0, 4000));
+          let result: string | boolean = false;
+          const businesses = !voiceNote && Array.isArray(reply.businesses) ? reply.businesses : [];
+          if (!audioOut && businesses.length > 0 && client.sendInteractive) {
+            try {
+              const rendered = businesses.length === 1
+                ? renderInteractive({
+                    kind: "buttons",
+                    conversationId: conversation || "nexora",
+                    body: outboundText.slice(0, 1000),
+                    choices: [
+                      { key: `book${businesses[0]!.id.slice(0, 8)}`, label: "Réserver" },
+                      { key: `media${businesses[0]!.id.slice(0, 8)}`, label: "Voir les photos" },
+                    ],
+                  })
+                : renderInteractive({
+                    kind: "list",
+                    conversationId: conversation || "nexora",
+                    body: outboundText.slice(0, 1000),
+                    buttonLabel: "Voir les établissements",
+                    rows: businesses.slice(0, 6).map((b) => ({
+                      key: b.id,
+                      title: b.name.slice(0, 24),
+                      description: [b.category, b.commune || b.city].filter(Boolean).join(" · ").slice(0, 72),
+                    })),
+                  });
+              if (rendered.mode === "interactive") {
+                result = await client.sendInteractive(chat, rendered.content);
+                if (result) console.info(`openwa:interactive-accepted type=${rendered.content.type}`);
+              }
+            } catch {
+              console.warn("openwa:interactive-fallback-text");
+              result = false;
+            }
+          }
+          if (!result) {
+            if (!audioOut && businesses.length > 0 && appUrl) {
+              const links = businesses.slice(0, 4).map((b) => `• ${b.name} : ${appUrl}/etablissement/${b.id}`).join("\n");
+              if (links && !outboundText.includes("/etablissement/")) {
+                outboundText = `${outboundText.trim()}\n\n${links}`;
+              }
+            }
+            result = audioOut && client.sendPtt
+              ? await client.sendPtt(chat, audioOut)
+              : await client.sendText(chat, outboundText.slice(0, 4000));
+          }
           if (typeof result === "string" && result.trim()) {
             sentId = result;
             console.info(audioOut && client.sendPtt ? "openwa:voice-note-accepted" : "openwa:text-accepted");

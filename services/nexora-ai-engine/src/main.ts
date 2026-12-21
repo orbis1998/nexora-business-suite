@@ -198,6 +198,8 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
       action: reply.action ?? null,
       media: reply.media ?? [],
       form_business_id: reply.formBusinessId ?? null,
+      form_category: reply.formCategory ?? null,
+      businesses: reply.businesses ?? [],
     });
   } catch {
     console.warn(`engine:whatsapp-text ${stage}-failed`);
