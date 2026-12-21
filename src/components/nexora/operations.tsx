@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { FormCustomizationPanel } from "@/components/nexora/form-config-panel";
 import { Panel, StatusPill, fieldClass } from "@/components/nexora/ui";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   callRpc,
   fetchApartments,
@@ -17,16 +18,32 @@ import { bookingLabels, displayWhatsAppContact, dollarsToCents, formatMoney, lab
 import type { Category } from "@/lib/nexora/types";
 import { getSupabase } from "@/lib/supabase/client";
 
-async function uploadOfferImage(businessId: string, folder: string, raw: FormDataEntryValue | null): Promise<string> {
+const imageMimeByExt: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  avif: "image/avif",
+};
+
+async function uploadOfferImage(businessId: string, _folder: string, raw: FormDataEntryValue | null): Promise<string> {
   if (!(raw instanceof File) || raw.size === 0) return "";
-  if (!raw.type.startsWith("image/")) throw new Error("Sélectionnez une image valide (JPG, PNG, WebP).");
-  if (raw.size > 8 * 1024 * 1024) throw new Error("L’image ne doit pas dépasser 8 Mo.");
-  const ext = (raw.name.split(".").pop() || "jpg").replace(/[^a-z0-9]/gi, "").toLowerCase() || "jpg";
-  const path = `${businessId}/offers/${folder}-${Date.now()}.${ext}`;
+  const extRaw = (raw.name.split(".").pop() || "jpg").replace(/[^a-z0-9]/gi, "").toLowerCase();
+  const contentType = raw.type.startsWith("image/") ? (raw.type === "image/jpg" ? "image/jpeg" : raw.type) : (imageMimeByExt[extRaw] ?? "");
+  if (!contentType) throw new Error("Format non accepté. Utilisez JPG, PNG, WebP ou AVIF.");
+  if (raw.size > 15 * 1024 * 1024) throw new Error("L’image ne doit pas dépasser 15 Mo.");
   const supabase = getSupabase();
   if (!supabase) throw new Error("Stockage Supabase non configuré.");
-  const { error } = await supabase.storage.from("business-media").upload(path, raw, { contentType: raw.type, upsert: true });
-  if (error) throw error;
+  const { data: refreshed, error: sessionError } = await supabase.auth.getSession();
+  if (sessionError || !refreshed.session) throw new Error("Session expirée. Reconnectez-vous, puis réessayez.");
+  const ext = extRaw === "jpeg" ? "jpg" : (extRaw || "jpg");
+  const path = `${businessId}/${crypto.randomUUID()}.${ext}`;
+  const { error } = await supabase.storage.from("business-media").upload(path, raw, {
+    contentType,
+    cacheControl: "3600",
+    upsert: false,
+  });
+  if (error) throw new Error(error.message || "Envoi de la photo impossible.");
   return path;
 }
 
@@ -113,6 +130,118 @@ const orderFlow: Record<string, string[]> = {
   ready: ["delivered", "cancelled"],
 };
 
+type OfferTable = "menu_items" | "room_types" | "listings" | "beauty_services";
+
+function EditOfferDialog({
+  businessId,
+  table,
+  row,
+  onClose,
+  reload,
+}: {
+  businessId: string;
+  table: OfferTable;
+  row: RecordRow | null;
+  onClose: () => void;
+  reload: () => Promise<void>;
+}) {
+  const [saving, setSaving] = useState(false);
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!row) return;
+    const form = new FormData(event.currentTarget);
+    setSaving(true);
+    try {
+      const uploadedPath = await uploadOfferImage(businessId, table, form.get("photo"));
+      const patch: Record<string, unknown> = {
+        name: valueOf(form, "name"),
+        description: valueOf(form, "description"),
+      };
+      if (uploadedPath) patch["image_path"] = uploadedPath;
+      if (table === "menu_items") {
+        patch["category"] = valueOf(form, "category");
+        patch["price_cents"] = dollarsToCents(valueOf(form, "price"));
+      } else if (table === "room_types") {
+        patch["nightly_cents"] = dollarsToCents(valueOf(form, "price"));
+        patch["inventory"] = Number(valueOf(form, "inventory"));
+      } else if (table === "listings") {
+        patch["bedrooms"] = Number(valueOf(form, "bedrooms") || "1");
+        patch["capacity"] = Number(valueOf(form, "capacity"));
+        patch["nightly_cents"] = dollarsToCents(valueOf(form, "nightly"));
+        patch["weekly_cents"] = dollarsToCents(valueOf(form, "weekly") || "0");
+        patch["deposit_cents"] = dollarsToCents(valueOf(form, "deposit") || "0");
+      } else if (table === "beauty_services") {
+        patch["category"] = valueOf(form, "category");
+        patch["duration_minutes"] = Number(valueOf(form, "duration"));
+        patch["price_cents"] = dollarsToCents(valueOf(form, "price"));
+      }
+      await updateRow(table, row.id, patch);
+      toast.success("Modifications enregistrées");
+      await reload();
+      onClose();
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Modification impossible");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Dialog open={Boolean(row)} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent className="max-w-lg">
+        {row ? (
+          <form key={row.id} className="grid gap-3" onSubmit={(event) => void onSubmit(event)}>
+            <DialogHeader>
+              <DialogTitle>Modifier « {text(row, "name")} »</DialogTitle>
+            </DialogHeader>
+            <Field label="Nom"><input name="name" required defaultValue={text(row, "name")} className={fieldClass} /></Field>
+            {table === "menu_items" || table === "beauty_services" ? (
+              <Field label="Catégorie"><input name="category" defaultValue={text(row, "category")} className={fieldClass} /></Field>
+            ) : null}
+            {table === "menu_items" || table === "room_types" || table === "beauty_services" ? (
+              <Field label={table === "room_types" ? "Tarif / nuit USD" : "Prix USD"}>
+                <input
+                  name="price"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  required
+                  defaultValue={(cents(row, table === "room_types" ? "nightly_cents" : "price_cents") / 100).toFixed(2)}
+                  className={fieldClass}
+                />
+              </Field>
+            ) : null}
+            {table === "room_types" ? (
+              <Field label="Inventaire"><input name="inventory" type="number" min="1" required defaultValue={text(row, "inventory")} className={fieldClass} /></Field>
+            ) : null}
+            {table === "beauty_services" ? (
+              <Field label="Durée (min)"><input name="duration" type="number" min="1" required defaultValue={text(row, "duration_minutes")} className={fieldClass} /></Field>
+            ) : null}
+            {table === "listings" ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Chambres"><input name="bedrooms" type="number" min="0" defaultValue={text(row, "bedrooms") || "1"} className={fieldClass} /></Field>
+                <Field label="Capacité"><input name="capacity" type="number" min="1" required defaultValue={text(row, "capacity")} className={fieldClass} /></Field>
+                <Field label="Nuit USD"><input name="nightly" type="number" min="0" step="0.01" required defaultValue={(cents(row, "nightly_cents") / 100).toFixed(2)} className={fieldClass} /></Field>
+                <Field label="Semaine USD"><input name="weekly" type="number" min="0" step="0.01" defaultValue={(cents(row, "weekly_cents") / 100).toFixed(2)} className={fieldClass} /></Field>
+                <Field label="Caution USD"><input name="deposit" type="number" min="0" step="0.01" defaultValue={(cents(row, "deposit_cents") / 100).toFixed(2)} className={fieldClass} /></Field>
+              </div>
+            ) : null}
+            <Field label="Description / Détails"><textarea name="description" rows={2} defaultValue={text(row, "description")} className={fieldClass} /></Field>
+            <Field label={text(row, "image_path") ? "Remplacer la photo (optionnel)" : "Ajouter une photo (optionnel)"}>
+              <input name="photo" type="file" accept="image/*" className={fieldClass} />
+            </Field>
+            <div className="mt-2 flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={onClose}>Annuler</Button>
+              <Button type="submit" disabled={saving}>{saving ? "Enregistrement…" : "Enregistrer"}</Button>
+            </div>
+          </form>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function BusinessWorkspace({ businessId, category, timezone }: { businessId: string; category: Category; timezone: string }) {
   return (
     <div className="grid gap-6">
@@ -130,6 +259,7 @@ function RestaurantWorkspace({ businessId }: { businessId: string }) {
   const [menu, setMenu] = useState<RecordRow[]>([]);
   const [reservations, setReservations] = useState<RecordRow[]>([]);
   const [orders, setOrders] = useState<RecordRow[]>([]);
+  const [editingMenu, setEditingMenu] = useState<RecordRow | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function reload() {
@@ -186,6 +316,7 @@ function RestaurantWorkspace({ businessId }: { businessId: string }) {
             text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
             text(row, "available") === "true" ? "Oui" : "Non",
             <div key={row.id} className="flex items-center gap-3">
+              <button type="button" className="text-xs font-medium text-primary underline" onClick={() => setEditingMenu(row)}>Modifier</button>
               <button type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("menu_items", row.id, { available: text(row, "available") !== "true" }), "Menu mis à jour", reload)}>
                 {text(row, "available") === "true" ? "Marquer épuisé" : "Remettre"}
               </button>
@@ -201,6 +332,7 @@ function RestaurantWorkspace({ businessId }: { businessId: string }) {
           <Field label="Photo du plat (pour carrousel)"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
           <Button type="submit" className="self-end">Ajouter au menu</Button>
         </form>
+        <EditOfferDialog businessId={businessId} table="menu_items" row={editingMenu} onClose={() => setEditingMenu(null)} reload={reload} />
       </Panel>
       <Panel>
         <h2 className="font-semibold">Réservations</h2>
@@ -285,6 +417,7 @@ function HotelWorkspace({ businessId }: { businessId: string }) {
   const [rooms, setRooms] = useState<RecordRow[]>([]);
   const [stays, setStays] = useState<RecordRow[]>([]);
   const [notes, setNotes] = useState<RecordRow[]>([]);
+  const [editingRoom, setEditingRoom] = useState<RecordRow | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function reload() {
@@ -318,6 +451,7 @@ function HotelWorkspace({ businessId }: { businessId: string }) {
             text(row, "inventory"),
             text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
             <div key={row.id} className="flex items-center gap-3">
+              <button type="button" className="text-xs font-medium text-primary underline" onClick={() => setEditingRoom(row)}>Modifier</button>
               <button type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("room_types", row.id, { published: text(row, "published") !== "true" }), "Chambre mise à jour", reload)}>
                 {text(row, "published") === "true" ? "Masquer" : "Publier"}
               </button>
@@ -333,6 +467,7 @@ function HotelWorkspace({ businessId }: { businessId: string }) {
           <Field label="Photo de la chambre"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
           <Button type="submit" className="self-end">Ajouter la chambre</Button>
         </form>
+        <EditOfferDialog businessId={businessId} table="room_types" row={editingRoom} onClose={() => setEditingRoom(null)} reload={reload} />
       </Panel>
       <StayPanel
         title="Séjours"
@@ -353,6 +488,7 @@ function ApartmentWorkspace({ businessId }: { businessId: string }) {
   const [listings, setListings] = useState<RecordRow[]>([]);
   const [stays, setStays] = useState<RecordRow[]>([]);
   const [notes, setNotes] = useState<RecordRow[]>([]);
+  const [editingListing, setEditingListing] = useState<RecordRow | null>(null);
   const [error, setError] = useState<string | null>(null);
   async function reload() {
     try {
@@ -386,6 +522,7 @@ function ApartmentWorkspace({ businessId }: { businessId: string }) {
             formatMoney(cents(row, "deposit_cents")),
             text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
             <div key={row.id} className="flex items-center gap-3">
+              <button type="button" className="text-xs font-medium text-primary underline" onClick={() => setEditingListing(row)}>Modifier</button>
               <button type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("listings", row.id, { published: text(row, "published") !== "true" }), "Logement mis à jour", reload)}>
                 {text(row, "published") === "true" ? "Masquer" : "Publier"}
               </button>
@@ -404,6 +541,7 @@ function ApartmentWorkspace({ businessId }: { businessId: string }) {
           <Field label="Photo du logement"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
           <Button type="submit" className="self-end">Ajouter le logement</Button>
         </form>
+        <EditOfferDialog businessId={businessId} table="listings" row={editingListing} onClose={() => setEditingListing(null)} reload={reload} />
       </Panel>
       <StayPanel
         title="Réservations"
@@ -424,6 +562,7 @@ function BeautyWorkspace({ businessId, timezone }: { businessId: string; timezon
   const [services, setServices] = useState<RecordRow[]>([]);
   const [staff, setStaff] = useState<RecordRow[]>([]);
   const [appointments, setAppointments] = useState<RecordRow[]>([]);
+  const [editingService, setEditingService] = useState<RecordRow | null>(null);
   const [error, setError] = useState<string | null>(null);
   async function reload() {
     try {
@@ -457,6 +596,7 @@ function BeautyWorkspace({ businessId, timezone }: { businessId: string; timezon
             text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
             text(row, "active") === "true" ? "Oui" : "Non",
             <div key={row.id} className="flex items-center gap-3">
+              <button type="button" className="text-xs font-medium text-primary underline" onClick={() => setEditingService(row)}>Modifier</button>
               <button type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("beauty_services", row.id, { active: text(row, "active") !== "true" }), "Prestation mise à jour", reload)}>
                 {text(row, "active") === "true" ? "Désactiver" : "Activer"}
               </button>
@@ -473,6 +613,7 @@ function BeautyWorkspace({ businessId, timezone }: { businessId: string; timezon
           <Field label="Photo de la prestation"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
           <Button type="submit" className="w-fit">Ajouter la prestation</Button>
         </form>
+        <EditOfferDialog businessId={businessId} table="beauty_services" row={editingService} onClose={() => setEditingService(null)} reload={reload} />
       </Panel>
       <Panel>
         <h2 className="font-semibold">Équipe</h2>

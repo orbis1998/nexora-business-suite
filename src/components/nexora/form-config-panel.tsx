@@ -78,10 +78,11 @@ export function FormCustomizationPanel({ businessId, category }: { businessId: s
     try {
       const supabase = getSupabase();
       if (!supabase) throw new Error("Stockage Supabase non configuré.");
-      const path = `${businessId}/menu-${Date.now()}.pdf`;
+      const path = `${businessId}/menu-${crypto.randomUUID()}.pdf`;
       const { error } = await supabase.storage.from("business-media").upload(path, file, {
         contentType: "application/pdf",
-        upsert: true,
+        cacheControl: "3600",
+        upsert: false,
       });
       if (error) throw error;
       await save(path);
