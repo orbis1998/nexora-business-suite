@@ -185,9 +185,12 @@ function RestaurantWorkspace({ businessId }: { businessId: string }) {
             formatMoney(cents(row, "price_cents")),
             text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
             text(row, "available") === "true" ? "Oui" : "Non",
-            <button key={row.id} type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("menu_items", row.id, { available: text(row, "available") !== "true" }), "Menu mis à jour", reload)}>
-              {text(row, "available") === "true" ? "Marquer épuisé" : "Remettre"}
-            </button>,
+            <div key={row.id} className="flex items-center gap-3">
+              <button type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("menu_items", row.id, { available: text(row, "available") !== "true" }), "Menu mis à jour", reload)}>
+                {text(row, "available") === "true" ? "Marquer épuisé" : "Remettre"}
+              </button>
+              <button type="button" className="text-xs text-destructive" onClick={() => void run(() => removeRow("menu_items", row.id), "Plat supprimé", reload)}>Supprimer</button>
+            </div>,
           ])}
         />
         <form className="mt-4 grid gap-3 sm:grid-cols-3" onSubmit={(event) => submitMenu(event, businessId, reload)}>
@@ -314,9 +317,12 @@ function HotelWorkspace({ businessId }: { businessId: string }) {
             formatMoney(cents(row, "nightly_cents")),
             text(row, "inventory"),
             text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
-            <button key={row.id} type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("room_types", row.id, { published: text(row, "published") !== "true" }), "Chambre mise à jour", reload)}>
-              {text(row, "published") === "true" ? "Masquer" : "Publier"}
-            </button>,
+            <div key={row.id} className="flex items-center gap-3">
+              <button type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("room_types", row.id, { published: text(row, "published") !== "true" }), "Chambre mise à jour", reload)}>
+                {text(row, "published") === "true" ? "Masquer" : "Publier"}
+              </button>
+              <button type="button" className="text-xs text-destructive" onClick={() => void run(() => removeRow("room_types", row.id), "Chambre supprimée", reload)}>Supprimer</button>
+            </div>,
           ])}
         />
         <form className="mt-4 grid gap-3 sm:grid-cols-3" onSubmit={(event) => submitRoom(event, businessId, reload)}>
@@ -379,9 +385,12 @@ function ApartmentWorkspace({ businessId }: { businessId: string }) {
             formatMoney(cents(row, "weekly_cents")),
             formatMoney(cents(row, "deposit_cents")),
             text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
-            <button key={row.id} type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("listings", row.id, { published: text(row, "published") !== "true" }), "Logement mis à jour", reload)}>
-              {text(row, "published") === "true" ? "Masquer" : "Publier"}
-            </button>,
+            <div key={row.id} className="flex items-center gap-3">
+              <button type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("listings", row.id, { published: text(row, "published") !== "true" }), "Logement mis à jour", reload)}>
+                {text(row, "published") === "true" ? "Masquer" : "Publier"}
+              </button>
+              <button type="button" className="text-xs text-destructive" onClick={() => void run(() => removeRow("listings", row.id), "Logement supprimé", reload)}>Supprimer</button>
+            </div>,
           ])}
         />
         <form className="mt-4 grid gap-3 sm:grid-cols-3" onSubmit={(event) => submitListing(event, businessId, reload)}>
@@ -437,7 +446,7 @@ function BeautyWorkspace({ businessId, timezone }: { businessId: string; timezon
       <Panel>
         <h2 className="font-semibold">Prestations (avec photos pour le carrousel)</h2>
         <Table
-          headers={["Prestation & détail", "Durée", "Prix", "Photo", "Active"]}
+          headers={["Prestation & détail", "Durée", "Prix", "Photo", "Active", ""]}
           rows={services.map((row) => [
             <div key={`${row.id}-svc`}>
               <div className="font-medium">{text(row, "name")}</div>
@@ -447,6 +456,12 @@ function BeautyWorkspace({ businessId, timezone }: { businessId: string; timezon
             formatMoney(cents(row, "price_cents")),
             text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
             text(row, "active") === "true" ? "Oui" : "Non",
+            <div key={row.id} className="flex items-center gap-3">
+              <button type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("beauty_services", row.id, { active: text(row, "active") !== "true" }), "Prestation mise à jour", reload)}>
+                {text(row, "active") === "true" ? "Désactiver" : "Activer"}
+              </button>
+              <button type="button" className="text-xs text-destructive" onClick={() => void run(() => removeRow("beauty_services", row.id), "Prestation supprimée", reload)}>Supprimer</button>
+            </div>,
           ])}
         />
         <form className="mt-4 grid gap-3 sm:grid-cols-3" onSubmit={(event) => submitService(event, businessId, reload)}>
