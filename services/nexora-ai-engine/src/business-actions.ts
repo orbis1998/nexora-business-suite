@@ -42,6 +42,21 @@ export function normalize(value: string) {
   return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 
+/** Strip apostrophes so "d'accord" matches stop-words like "daccord". */
+function nameKey(value: string) {
+  return normalize(value).replace(/['’`]/g, "");
+}
+
+const ACK_OR_FILLER = /^(?:oui|non|ok|okay|dac|daccord|ca me va|cest bon|c est bon|parfait|super|volontiers|bien|entendu|vas y|allez y|je confirme|confirme|d accord ca me va|daccord ca me va|ca marche|avec plaisir|merci)$/;
+
+function isAckOrFiller(value: string) {
+  const key = nameKey(value).replace(/\s+/g, " ").trim();
+  if (!key) return true;
+  if (ACK_OR_FILLER.test(key)) return true;
+  if (/\b(?:daccord|ca me va|cest bon|je suis daccord|tout a fait)\b/.test(key) && key.split(" ").length <= 6) return true;
+  return false;
+}
+
 function addDays(date: string, days: number) {
   const value = new Date(`${date}T00:00:00Z`);
   value.setUTCDate(value.getUTCDate() + days);
@@ -136,10 +151,12 @@ export function extractGuests(value: string): number | null {
 function looksLikePersonName(candidate: string, businessName: string) {
   const trimmed = candidate.trim().replace(/[.!?]+$/g, "");
   const normalized = normalize(trimmed);
+  const key = nameKey(trimmed);
   if (!trimmed || trimmed.length < 2 || trimmed.length > 50 || /[\d@/]/.test(trimmed)) return false;
   if (trimmed.split(/\s+/).length > 4) return false;
+  if (isAckOrFiller(trimmed)) return false;
   if (normalize(businessName).includes(normalized) || normalized.includes(normalize(businessName))) return false;
-  if (/\b(?:reservation|reserver|restaurant|heure|personnes|bonjour|merci|aujourd|demain|command|emporter|livraison|sur place|table|oui|non|ok|daccord|voila)\b/.test(normalized)) {
+  if (/\b(?:reservation|reserver|restaurant|heure|personnes|bonjour|merci|aujourd|demain|command|emporter|livraison|sur place|table|oui|non|ok|daccord|voila|ca me va|cest bon|parfait|super)\b/.test(key)) {
     return false;
   }
   return /^[\p{L}][\p{L}'’ -]{1,40}$/u.test(trimmed);
@@ -161,13 +178,16 @@ export function extractCustomerName(value: string, businessName: string): string
 }
 
 export function nameFromHistory(snippet: Turn[], message: string, businessName: string) {
-  const bodies = [
-    ...snippet.filter((turn) => turn.role === "client").map((turn) => turn.body),
-    message,
-  ];
+  // Only consider client turns after the assistant last asked for a name.
+  const askedAt = [...snippet].map((turn, index) => ({ turn, index }))
+    .reverse()
+    .find(({ turn }) => turn.role !== "client" && /\b(?:au nom de qui|votre nom|quel nom|a quel nom|nom complet|sous quel nom|comment vous appelez|votre prenom)\b/.test(nameKey(turn.body)));
+  const start = askedAt ? askedAt.index + 1 : -1;
+  const bodies = start >= 0
+    ? [...snippet.slice(start).filter((turn) => turn.role === "client").map((turn) => turn.body), message]
+    : [message];
   for (const body of [...bodies].reverse()) {
     const candidate = body.trim().replace(/[.!?]+$/, "");
-    // Only sole-line answers count as a remembered name (avoids grabbing phrases).
     if (looksLikePersonName(candidate, businessName)) return candidate.slice(0, 80);
   }
   return null;
@@ -180,15 +200,9 @@ function loneToken(message: string) {
 export function shortNameAnswer(snippet: Turn[], message: string, businessName: string) {
   const asked = asksFor(snippet, /\b(?:au nom de qui|votre nom|quel nom|a quel nom|nom complet|sous quel nom|comment vous appelez|votre prenom)\b/);
   const candidate = message.trim().replace(/[.!?]+$/, "");
-  const normalized = loneToken(message);
-  if (!candidate || candidate.length > 50 || /[\d@/]/.test(candidate)) return null;
-  if (normalize(businessName).includes(normalized) || normalized.includes(normalize(businessName))) return null;
-  if (/\b(?:reservation|reserver|restaurant|heure|personnes|bonjour|merci|aujourd|demain|command|emporter|livraison|sur place)\b/.test(normalized)) return null;
-  if (candidate.split(/\s+/).length > 5) return null;
-  // Accept a short personal name whenever the last turn asked for the name, or the reply is clearly just a name.
-  if (!asked && candidate.split(/\s+/).length > 3) return null;
-  if (!asked && !/^[\p{L}][\p{L}'’ -]{1,40}$/u.test(candidate)) return null;
-  return candidate;
+  if (!asked) return null;
+  if (!looksLikePersonName(candidate, businessName)) return null;
+  return candidate.slice(0, 80);
 }
 
 export function shortGuestsAnswer(snippet: Turn[], message: string): number | null {
@@ -379,14 +393,8 @@ function customerOrDefault(
 ) {
   const named = resolveCustomer(clientText, snippet, message, businessName, planName);
   if (named) return named;
-  // Do not block a complete reservation/order forever on the name slot.
-  if (otherFieldsReady && asksFor(snippet, /\b(?:au nom de qui|votre nom|quel nom|a quel nom|nom complet|sous quel nom|comment vous appelez)\b/)) {
-    const compact = message.trim().replace(/[.!?]+$/, "");
-    if (compact.length >= 2 && compact.length <= 50 && !/^(oui|ok|okay|daccord|d'accord|voila|c'est bon)$/i.test(compact)) {
-      return compact.slice(0, 80);
-    }
-    return "Client";
-  }
+  // Never treat conversational acknowledgements as identity. Prefer a neutral placeholder
+  // when the booking is otherwise complete so the establishment can still process it.
   if (otherFieldsReady) return "Client";
   return null;
 }
@@ -593,6 +601,11 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
     const offer = selected(input.offers, plan["room_type_id"]);
     const arrival = plan["arrival"];
     const departure = plan["departure"];
+    const customer = customerOrDefault(
+      clientText, input.snippet, input.message, input.business.name,
+      Boolean(offer && dateValue(arrival) && dateValue(departure)),
+      text(plan, "customer_name"),
+    );
     const missing = [!customer && "name", !offer && "offer", !dateValue(arrival) && "date d’arrivée", !dateValue(departure) && "date de départ"];
     if (missing.length) { const required = missing.filter((field): field is string => Boolean(field)); return noAction(ask(required), required); }
     if (String(departure) <= String(arrival)) return noAction("La date de départ doit être après la date d’arrivée.");
@@ -603,6 +616,11 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
     const offer = selected(input.offers, plan["listing_id"]);
     const arrival = plan["arrival"];
     const departure = plan["departure"];
+    const customer = customerOrDefault(
+      clientText, input.snippet, input.message, input.business.name,
+      Boolean(offer && dateValue(arrival) && dateValue(departure)),
+      text(plan, "customer_name"),
+    );
     const missing = [!customer && "name", !offer && "offer", !dateValue(arrival) && "date d’arrivée", !dateValue(departure) && "date de départ"];
     if (missing.length) { const required = missing.filter((field): field is string => Boolean(field)); return noAction(ask(required), required); }
     if (String(departure) <= String(arrival)) return noAction("La date de départ doit être après la date d’arrivée.");
@@ -614,6 +632,11 @@ export async function planChannelAction(input: PlanInput): Promise<{ action: Cha
     const staff = selected(input.staff ?? [], plan["staff_id"]);
     const date = plan["date"];
     const time = plan["time"];
+    const customer = customerOrDefault(
+      clientText, input.snippet, input.message, input.business.name,
+      Boolean(service && staff && dateValue(date) && timeValue(time)),
+      text(plan, "customer_name"),
+    );
     const missing = [!customer && "name", !service && "offer", !staff && "staff", !dateValue(date) && "date", !timeValue(time) && "time"];
     if (missing.length) { const required = missing.filter((field): field is string => Boolean(field)); return noAction(ask(required), required); }
     return { question: null, missingFields: [], usage: completion.usage, action: { name: "create_appointment_channel", business_id: businessId, params: { p_service_id: String(service?.["id"]), p_staff_id: String(staff?.["id"]), p_customer_name: customer!, p_on: String(date), p_at: String(time) } } };

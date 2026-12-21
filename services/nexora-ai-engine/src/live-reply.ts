@@ -250,6 +250,19 @@ async function composeReply(input: {
   });
 }
 
+function extractGeo(message: string, catalog: ApprovedEstablishment[]) {
+  const normalized = normalize(message);
+  const cities = [...new Set(catalog.map((row) => row.city).filter(Boolean))];
+  const communes = [...new Set(catalog.map((row) => row.commune).filter(Boolean))];
+  const city = cities.find((value) => normalize(value).length >= 3 && normalized.includes(normalize(value))) ?? null;
+  const commune = communes.find((value) => normalize(value).length >= 3 && normalized.includes(normalize(value))) ?? null;
+  return { city, commune };
+}
+
+function asksForMedia(message: string) {
+  return /\b(?:photo|photos|image|images|galerie|video|vid[eé]o|medias?|visuel)\b/.test(normalize(message));
+}
+
 export async function groundedLiveReply(input: {
   apiKey: string;
   message: string;
@@ -258,16 +271,29 @@ export async function groundedLiveReply(input: {
   snippet?: Turn[];
   catalog: ApprovedEstablishment[];
   loadDetails: (rpc: string, id: string) => Promise<Record<string, unknown>[]>;
+  loadKnowledge?: (businessId?: string, category?: string) => Promise<Record<string, unknown>[]>;
+  publicAppUrl?: string;
   allowActions?: boolean;
   actionUnavailableMessage?: string;
   customerBookings?: Record<string, unknown>[];
   fetchImpl?: typeof fetch;
-}) {
+}): Promise<{
+  configured: boolean;
+  text: string;
+  model: string | null;
+  error: string | null;
+  usage: { input_tokens: number; output_tokens: number } | null;
+  action?: ChannelActionPlan | null;
+  media?: { path: string; media_type: string; caption: string }[];
+  formBusinessId?: string | null;
+}> {
   const snippet = Array.isArray(input.snippet) ? input.snippet : [];
   const currentMatches = findBusinessMentions(input.message, input.catalog);
   const catalogForClassifier = currentMatches.length ? currentMatches : input.catalog;
   const actionFollowUp = isActionFollowUp(snippet, input.message);
   const remembered = rememberedBusinesses(snippet, input.catalog, input.message);
+  let media: { path: string; media_type: string; caption: string }[] = [];
+  let formBusinessId: string | null = null;
   const classify = await completeConversation({
     apiKey: input.apiKey,
     message: JSON.stringify({
@@ -318,9 +344,44 @@ export async function groundedLiveReply(input: {
   const asksBookingStatus = /\b(?:valid[eé]|confirm[eé]|statut|status|acceptee|accept[eé]|refus[eé]|annul[eé]|ma (?:reservation|commande)|mon (?:dossier|rdv))\b/.test(
     normalize(input.message),
   );
+  if (input.loadKnowledge) {
+    try {
+      const docs = await input.loadKnowledge(found[0]?.id, found[0]?.category);
+      const knowledge = docs
+        .map((row) => {
+          const title = typeof row["title"] === "string" ? row["title"] : "";
+          const body = typeof row["body"] === "string" ? row["body"] : "";
+          return title && body ? `${title} : ${body}` : body || title;
+        })
+        .filter(Boolean)
+        .join("\n")
+        .slice(0, 2200);
+      if (knowledge) operatorInstructions = [operatorInstructions.trim(), "Connaissances publiées :", knowledge].filter(Boolean).join("\n");
+    } catch { /* knowledge optional */ }
+  }
+
   let facts: string = policy.none;
-  if (intent === "discover") facts = listEstablishments(found) || policy.none;
-  else if (intent === "none") facts = policy.none;
+  if (intent === "discover") {
+    const geo = extractGeo([input.message, ...snippet.map((turn) => turn.body)].join("\n"), input.catalog);
+    if (!geo.city) {
+      facts = "Avec plaisir ! Dans quelle ville souhaitez-vous trouver un établissement ?";
+    } else {
+      let scoped = input.catalog.filter((row) => normalize(row.city) === normalize(geo.city!));
+      if (!geo.commune) {
+        const communes = [...new Set(scoped.map((row) => row.commune).filter(Boolean))];
+        if (communes.length > 1) {
+          facts = `Dans quelle commune ou quel quartier de ${geo.city} souhaitez-vous aller ?`;
+        } else {
+          found = scoped.slice(0, 6);
+          facts = listEstablishments(found) || policy.none;
+        }
+      } else {
+        scoped = scoped.filter((row) => normalize(row.commune) === normalize(geo.commune!));
+        found = scoped.slice(0, 6);
+        facts = listEstablishments(found) || policy.none;
+      }
+    }
+  } else if (intent === "none") facts = policy.none;
   else if (intent === "availability") {
     facts = `${policy.availability}${found.length ? `\n\n${listEstablishments(found)}` : ""}`;
   } else if (intent === "action") {
@@ -367,7 +428,32 @@ export async function groundedLiveReply(input: {
           business,
           missingFields: plan.missingFields.length ? plan.missingFields : ["intent"],
         };
+        formBusinessId = business.id;
       }
+    }
+  } else if (asksForMedia(input.message) && found.length === 1 && found[0]) {
+    const rows = await input.loadDetails("get_public_business_media", found[0].id).catch(() => []);
+    media = rows.flatMap((row) => {
+      const path = typeof row["object_path"] === "string" ? row["object_path"] : "";
+      const mediaType = typeof row["media_type"] === "string" ? row["media_type"] : "image";
+      if (!path) return [];
+      return [{
+        path,
+        media_type: mediaType,
+        caption: typeof row["alt_text"] === "string" ? row["alt_text"] : found[0]!.name,
+      }];
+    }).slice(0, 6);
+    const wantsVideo = /\bvid[eé]o/.test(normalize(input.message));
+    if (wantsVideo) {
+      const videos = media.filter((item) => item.media_type === "video");
+      media = videos;
+      facts = videos.length
+        ? "Voici la ou les vidéos publiées pour cet établissement. Ne remplace jamais une vidéo demandée par une photo."
+        : "Aucune vidéo publiée pour cet établissement dans NEXORA.";
+    } else {
+      facts = media.length
+        ? "Voici les médias publiés pour cet établissement. Envoie uniquement ces fichiers enregistrés."
+        : "Aucun média publié pour cet établissement dans NEXORA.";
     }
   } else if (intent === "details" && found.length === 1 && found[0]) {
     const row = found[0];
@@ -412,6 +498,8 @@ export async function groundedLiveReply(input: {
       error: null,
       usage: mergeUsage(classify.usage, actionUsage),
       action,
+      media,
+      formBusinessId,
     };
   }
 
@@ -429,6 +517,8 @@ export async function groundedLiveReply(input: {
       model: classify.model,
       error: null,
       usage: mergeUsage(classify.usage, actionUsage),
+      media,
+      formBusinessId,
     };
   }
 
@@ -443,7 +533,7 @@ export async function groundedLiveReply(input: {
   });
   const usage = mergeUsage(mergeUsage(classify.usage, actionUsage), composed.usage);
   if (composed.error || !composed.configured) {
-    return { ...composed, text: composed.text || facts.slice(0, 900), usage };
+    return { ...composed, text: composed.text || facts.slice(0, 900), usage, media, formBusinessId };
   }
   const text = composed.text.trim() || facts.slice(0, 900);
   return {
@@ -452,6 +542,8 @@ export async function groundedLiveReply(input: {
     model: composed.model,
     error: null,
     usage,
+    media,
+    formBusinessId,
   };
 }
 

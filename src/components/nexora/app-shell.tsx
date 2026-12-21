@@ -1,5 +1,6 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
+  Activity,
   Bot,
   Building2,
   CalendarCheck,
@@ -15,6 +16,8 @@ import {
   Store,
   Users,
   UtensilsCrossed,
+  Workflow,
+  BookOpen,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -34,6 +37,9 @@ type WorkspacePath =
   | "/admin/commandes"
   | "/admin/abonnements"
   | "/admin/assistant"
+  | "/admin/connaissances"
+  | "/admin/automatisations"
+  | "/admin/supervision"
   | "/admin/whatsapp"
   | "/admin/operateurs"
   | "/admin/parametres"
@@ -68,6 +74,9 @@ const adminGroups: { title: string; items: NavLink[] }[] = [
   ] },
   { title: "Plateforme", items: [
     { to: "/admin/assistant", icon: Bot, label: "Assistant" },
+    { to: "/admin/connaissances", icon: BookOpen, label: "Connaissances" },
+    { to: "/admin/automatisations", icon: Workflow, label: "Automatisations" },
+    { to: "/admin/supervision", icon: Activity, label: "Supervision" },
     { to: "/admin/whatsapp", icon: Phone, label: "WhatsApp central" },
     { to: "/admin/abonnements", icon: CreditCard, label: "Abonnements" },
     { to: "/admin/operateurs", icon: Users, label: "Opérateurs" },

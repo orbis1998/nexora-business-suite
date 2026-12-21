@@ -182,7 +182,13 @@ function RestaurantWorkspace({ businessId }: { businessId: string }) {
               <div>{text(row, "customer_name")}</div>
               {text(row, "notes") ? <div className="mt-1 text-xs text-muted-foreground">{text(row, "notes")}</div> : null}
             </div>,
-            text(row, "customer_phone") || text(row, "customer_wa_id") || "—",
+            (() => {
+              const phone = text(row, "customer_phone");
+              const wa = text(row, "customer_wa_id");
+              if (phone) return phone;
+              if (wa && /@lid$/i.test(wa)) return "WhatsApp lié";
+              return wa || "—";
+            })(),
             text(row, "reserved_on"),
             text(row, "reserved_at").slice(0, 5),
             text(row, "guests"),

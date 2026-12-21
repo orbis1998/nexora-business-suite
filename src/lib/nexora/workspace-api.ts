@@ -41,15 +41,45 @@ export type RegisterRow = {
 export type ReservationRow = {
   kind: string;
   id: string;
+  reference?: string;
   customer_name: string;
   business_name: string;
+  business_id?: string;
   status: string;
   detail: string;
   moment: string;
+  reserved_on?: string;
+  reserved_at?: string;
   created_at: string;
   customer_phone?: string;
   customer_wa_id?: string;
   notes?: string;
+  occasion?: string;
+  special_requests?: string;
+  seating_preference?: string;
+  table_preference?: string;
+  internal_notes?: string;
+  viewed_at?: string | null;
+  confirmed_at?: string | null;
+  source?: string;
+  guests?: number | null;
+  table_name?: string;
+  table_zone?: string;
+  city?: string;
+  category?: string;
+};
+
+export type ReservationListFilters = {
+  query?: string;
+  status?: string;
+  kind?: string;
+  from?: string;
+  to?: string;
+  businessId?: string;
+  city?: string;
+  category?: string;
+  offset?: number;
+  limit?: number;
 };
 
 export type OrderRow = {
@@ -114,13 +144,18 @@ export async function fetchBusinessRegister(query: string, category: string, sta
   return rows ?? [];
 }
 
-export async function fetchAdminReservations(query: string, status: string, kind: string, offset: number) {
+export async function fetchAdminReservations(query: string, status: string, kind: string, offset: number, extra: ReservationListFilters = {}) {
   const rows = await fetchRpc<ReservationRow[] | null>("admin_list_reservations", {
-    p_query: query,
-    p_status: status,
-    p_kind: kind,
-    p_limit: 40,
+    p_query: query || extra.query || "",
+    p_status: status || extra.status || "",
+    p_kind: kind || extra.kind || "",
+    p_limit: extra.limit ?? 40,
     p_offset: offset,
+    p_business_id: extra.businessId || null,
+    p_city: extra.city || "",
+    p_category: extra.category || "",
+    p_from: extra.from || null,
+    p_to: extra.to || null,
   });
   return rows ?? [];
 }
@@ -147,12 +182,16 @@ export async function fetchMemberActivity(businessId: string) {
   return fetchRpc<MemberActivity>("member_activity", { p_business_id: businessId });
 }
 
-export async function fetchMemberReservations(businessId: string, status: string, offset = 0) {
+export async function fetchMemberReservations(businessId: string, status: string, offset = 0, extra: ReservationListFilters = {}) {
   const rows = await fetchRpc<ReservationRow[] | null>("member_list_reservations", {
     p_business_id: businessId,
-    p_status: status,
-    p_limit: 40,
+    p_status: status || extra.status || "",
+    p_limit: extra.limit ?? 40,
     p_offset: offset,
+    p_query: extra.query || "",
+    p_kind: extra.kind || "",
+    p_from: extra.from || null,
+    p_to: extra.to || null,
   });
   return rows ?? [];
 }

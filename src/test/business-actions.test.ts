@@ -47,6 +47,17 @@ describe("business action extractors", () => {
     expect(shortNameAnswer(snippet, "Jean Mukendi", "Restaurant Test")).toBe("Jean Mukendi");
   });
 
+  it("rejects conversational acknowledgements as customer names", () => {
+    const snippet = [
+      { role: "assistant", body: "Pour Restaurant Test, à quel nom dois-je noter la réservation ?" },
+    ];
+    expect(shortNameAnswer(snippet, "D'accord ça me va", "Restaurant Test")).toBeNull();
+    expect(shortNameAnswer(snippet, "d'accord", "Restaurant Test")).toBeNull();
+    expect(shortNameAnswer(snippet, "ça me va", "Restaurant Test")).toBeNull();
+    expect(shortNameAnswer(snippet, "oui", "Restaurant Test")).toBeNull();
+    expect(shortNameAnswer(snippet, "c'est bon", "Restaurant Test")).toBeNull();
+  });
+
   it("matches published dishes by name for food orders", () => {
     const offers = [
       { id: "a", name: "Poulet mayonnaise" },

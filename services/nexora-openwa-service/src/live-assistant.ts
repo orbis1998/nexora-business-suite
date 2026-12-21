@@ -20,6 +20,8 @@ type TextClient = {
   sendText(chat: string, text: string): Promise<string | boolean>;
   decryptMedia?(message: Incoming): Promise<string | Uint8Array | Buffer>;
   sendPtt?(chat: string, file: string): Promise<string | boolean>;
+  sendImage?(chat: string, url: string, caption?: string): Promise<string | boolean>;
+  sendFile?(chat: string, url: string, filename?: string, caption?: string): Promise<string | boolean>;
   getConnectionState?: () => Promise<unknown>;
   onStateChanged?: (cb: (state: unknown) => void) => unknown;
 };
@@ -35,7 +37,15 @@ export type LiveContext = {
   actions_enabled?: boolean;
   customer_bookings?: Record<string, unknown>[] | null;
 };
-export type LiveReply = { configured: boolean; text: string; model: string | null; usage: { input_tokens: number; output_tokens: number } | null; action?: ChannelActionPlan | null };
+export type LiveReply = {
+  configured: boolean;
+  text: string;
+  model: string | null;
+  usage: { input_tokens: number; output_tokens: number } | null;
+  action?: ChannelActionPlan | null;
+  media?: { path: string; media_type: string; caption: string }[];
+  form_business_id?: string | null;
+};
 export type VoiceNoteReply = LiveReply & { transcript?: string; audio?: string | null };
 export type LiveBackend = {
   context(conversation?: string, chat?: string): Promise<LiveContext | null>;
@@ -158,9 +168,8 @@ export async function attachLiveAssistant(
         p_business_id: action.business_id,
         p_idempotency_key: idempotencyKey,
         ...action.params,
-        ...(action.name === "create_table_reservation_channel" || action.name === "create_food_order_channel"
-          ? { p_customer_wa_id: chat, p_customer_phone: phoneFromChat(chat) }
-          : {}),
+        p_customer_wa_id: chat,
+        p_customer_phone: phoneFromChat(chat),
       }),
       signal: AbortSignal.timeout(10_000),
       redirect: "error",
@@ -336,6 +345,22 @@ export async function attachLiveAssistant(
         }
       }
       if (!reply?.configured || !reply.text?.trim()) { console.warn("openwa:text-empty-reply"); return; }
+      let outboundText = reply.text;
+      if (reply.form_business_id && !voiceNote) {
+        try {
+          const token = await sql<string | null>("create_booking_form_token", {
+            p_business_id: reply.form_business_id,
+            p_category: "restaurant",
+            p_customer_wa_id: chat,
+            p_customer_phone: phoneFromChat(chat),
+            p_conversation_id: conversation,
+          });
+          const appUrl = (env["PUBLIC_APP_URL"] || env["VITE_PUBLIC_APP_URL"] || "").replace(/\/+$/, "");
+          if (token && appUrl) {
+            outboundText = `${outboundText.trim()}\n\nVous pouvez aussi compléter ce formulaire sécurisé : ${appUrl}/r/${token}`;
+          }
+        } catch { /* form link optional */ }
+      }
       let sentId: string | null = null;
       try {
         const latest = await backend.context(conversation);
@@ -344,20 +369,49 @@ export async function attachLiveAssistant(
           const audioOut = voiceNote && "audio" in reply ? reply.audio : null;
           const result = audioOut && client.sendPtt
             ? await client.sendPtt(chat, audioOut)
-            : await client.sendText(chat, reply.text.slice(0, 4000));
+            : await client.sendText(chat, outboundText.slice(0, 4000));
           if (typeof result === "string" && result.trim()) {
             sentId = result;
             console.info(audioOut && client.sendPtt ? "openwa:voice-note-accepted" : "openwa:text-accepted");
           } else if (result === true) {
             console.info(audioOut && client.sendPtt ? "openwa:voice-note-accepted" : "openwa:text-accepted");
           } else console.warn("openwa:text-send-not-confirmed");
+          if (!voiceNote && Array.isArray(reply.media) && reply.media.length > 0 && supabase && key) {
+            for (const item of reply.media.slice(0, 6)) {
+              try {
+                const signed = await http(`${supabase}/storage/v1/object/sign/business-media/${item.path}`, {
+                  method: "POST",
+                  headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+                  body: JSON.stringify({ expiresIn: 3600 }),
+                  signal: AbortSignal.timeout(10_000),
+                  redirect: "error",
+                });
+                if (!signed.ok) continue;
+                const payload = await signed.json() as { signedURL?: string; signedUrl?: string };
+                const relative = payload.signedURL || payload.signedUrl;
+                if (!relative) continue;
+                const url = relative.startsWith("http") ? relative : `${supabase}/storage/v1${relative.startsWith("/") ? "" : "/"}${relative}`;
+                if (item.media_type === "video") {
+                  if (client.sendFile) await client.sendFile(chat, url, "video.mp4", item.caption.slice(0, 200));
+                  else await client.sendText(chat, `${item.caption || "Vidéo"} : ${url}`);
+                } else if (client.sendImage) {
+                  await client.sendImage(chat, url, item.caption.slice(0, 200));
+                } else {
+                  await client.sendText(chat, `${item.caption || "Photo"} : ${url}`);
+                }
+                console.info(`openwa:media-sent type=${item.media_type}`);
+              } catch {
+                console.warn("openwa:media-send-failed");
+              }
+            }
+          }
         } catch (error) {
           const info = error as { code?: unknown; outcome?: string } | null;
           console.warn(`openwa:text-send-failed ${safeCode(info?.code)} ${info?.outcome === "not_sent" ? "not_sent" : "unknown"}`);
         }
       } finally {
         // Never repeat sendText on an uncertain transport result. Only the provider ID counts as accepted.
-        await backend.finish(conversation, sentId, reply);
+        await backend.finish(conversation, sentId, { ...reply, text: outboundText });
       }
     }).catch((error: unknown) => console.warn(`openwa:text-workflow-failed ${safeStage(error)}`));
     queue.set(chat, pending);
@@ -431,9 +485,67 @@ export async function attachLiveAssistant(
       console.warn(`openwa:outbound-claim-failed ${safeStage(error)}`);
     }
   }
-  const outboundTimer = setInterval(() => void flushOutbound(), 4_000);
+  async function flushWebhooks() {
+    try {
+      const jobs = await sql<{
+        id: string; url: string; secret: string; event: string; payload: unknown; attempts: number;
+      }[] | null>("claim_webhook_deliveries", { p_limit: 5 });
+      if (!Array.isArray(jobs) || jobs.length === 0) return;
+      for (const job of jobs) {
+        if (!job.url?.startsWith("https://")) {
+          await sql("finish_webhook_delivery", {
+            p_id: job.id, p_ok: false, p_status_code: null, p_error: "invalid-url",
+          }).catch(() => undefined);
+          continue;
+        }
+        try {
+          const body = JSON.stringify(job.payload ?? { event: job.event });
+          const headers: Record<string, string> = {
+            "Content-Type": "application/json",
+            "User-Agent": "NEXORA-Webhook/1.0",
+            "X-Nexora-Event": job.event || "unknown",
+          };
+          if (job.secret) {
+            const digest = createHash("sha256").update(`${job.secret}.${body}`).digest("hex");
+            headers["X-Nexora-Signature"] = `sha256=${digest}`;
+          }
+          const response = await http(job.url, {
+            method: "POST",
+            headers,
+            body,
+            signal: AbortSignal.timeout(12_000),
+            redirect: "error",
+          });
+          const ok = response.ok;
+          await sql("finish_webhook_delivery", {
+            p_id: job.id,
+            p_ok: ok,
+            p_status_code: response.status,
+            p_error: ok ? null : `HTTP ${response.status}`,
+          });
+          if (ok) console.info(`openwa:webhook-delivered attempts=${job.attempts}`);
+          else console.warn(`openwa:webhook-http-${response.status}`);
+        } catch (error) {
+          await sql("finish_webhook_delivery", {
+            p_id: job.id,
+            p_ok: false,
+            p_status_code: null,
+            p_error: error instanceof Error ? error.message.slice(0, 200) : "delivery-failed",
+          }).catch(() => undefined);
+          console.warn("openwa:webhook-delivery-failed");
+        }
+      }
+    } catch (error) {
+      console.warn(`openwa:webhook-claim-failed ${safeStage(error)}`);
+    }
+  }
+  const outboundTimer = setInterval(() => {
+    void flushOutbound();
+    void flushWebhooks();
+  }, 4_000);
   outboundTimer.unref?.();
   void flushOutbound();
+  void flushWebhooks();
   void backend.context().then((ctx) => {
     console.info(`openwa:assistant-context ${canAnswer(ctx) ? "enabled" : assistantPauseReason(ctx)}`);
   }).catch((error: unknown) => console.warn(`openwa:assistant-context-failed ${safeStage(error)}`));
@@ -471,7 +583,7 @@ export function assistantPauseReason(ctx: LiveContext | null) {
 
 export function safeStage(error: unknown) {
   const message = error instanceof Error ? error.message : "";
-  return /^\/(?:rest\/v1\/rpc\/(?:central_[a-z_]+|claim_whatsapp_outbound|finish_whatsapp_outbound)|whatsapp\/[a-z-]+) (?:HTTP [0-9]{3}|timeout|invalid-response|network:[A-Z_a-z]+)$/.test(message) ? message : "unknown";
+  return /^\/(?:rest\/v1\/rpc\/(?:central_[a-z_]+|claim_whatsapp_outbound|finish_whatsapp_outbound|claim_webhook_deliveries|finish_webhook_delivery)|whatsapp\/[a-z-]+) (?:HTTP [0-9]{3}|timeout|invalid-response|network:[A-Z_a-z]+)$/.test(message) ? message : "unknown";
 }
 
 function safeMsgType(value: unknown) {

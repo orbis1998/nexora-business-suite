@@ -161,6 +161,7 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
       catalog,
       allowActions: body["allow_actions"] === true,
       customerBookings,
+      publicAppUrl: process.env["PUBLIC_APP_URL"]?.trim() || process.env["VITE_PUBLIC_APP_URL"]?.trim(),
       async loadDetails(rpc, id) {
         stage = "offers";
         if (!env.supabaseUrl || !env.anonKey) throw new Error("Registre indisponible");
@@ -171,12 +172,33 @@ async function liveReply(req: IncomingMessage, res: ServerResponse) {
           signal: AbortSignal.timeout(10_000),
         });
         if (!response.ok) throw new Error("Offres indisponibles");
-        return await response.json() as Record<string, unknown>[];
+        const payload = await response.json() as unknown;
+        return Array.isArray(payload) ? payload as Record<string, unknown>[] : [];
+      },
+      async loadKnowledge(businessId, category) {
+        if (!env.supabaseUrl || !env.anonKey) return [];
+        const response = await fetch(`${env.supabaseUrl.replace(/\/$/, "")}/rest/v1/rpc/get_published_knowledge`, {
+          method: "POST",
+          headers: { apikey: env.anonKey, Authorization: `Bearer ${env.anonKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ p_business_id: businessId ?? null, p_category: category ?? null }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) return [];
+        const payload = await response.json() as unknown;
+        return Array.isArray(payload) ? payload as Record<string, unknown>[] : [];
       },
     });
     console.info(`engine:whatsapp-text ${reply.error ? "provider-failed" : "ready"}`);
     if (reply.error) console.warn(`engine:whatsapp-text provider-error model=${reply.model} ${reply.error.replace(/\s+/g, " ").slice(0, 300)}`);
-    writeJson(res, reply.error ? 502 : 200, { configured: reply.configured, text: reply.text, model: reply.model, usage: reply.usage, action: reply.action ?? null });
+    writeJson(res, reply.error ? 502 : 200, {
+      configured: reply.configured,
+      text: reply.text,
+      model: reply.model,
+      usage: reply.usage,
+      action: reply.action ?? null,
+      media: reply.media ?? [],
+      form_business_id: reply.formBusinessId ?? null,
+    });
   } catch {
     console.warn(`engine:whatsapp-text ${stage}-failed`);
     writeJson(res, 502, { error: "Réponse NEXORA indisponible" });

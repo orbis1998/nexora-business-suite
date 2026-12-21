@@ -13,6 +13,9 @@ export default defineConfig({
       server: { entry: "server" },
     }),
     viteReact(),
-    nitro(),
+    nitro({
+      // Bundle tslib to avoid concurrent copies and symlinks for Supabase's nested installs on Windows.
+      noExternals: ["tslib"],
+    }),
   ],
 });

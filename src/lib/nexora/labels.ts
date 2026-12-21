@@ -14,13 +14,31 @@ export const approvalLabels: Record<string, string> = {
 };
 
 export const bookingLabels: Record<string, string> = {
-  pending: "En attente",
+  pending: "En attente de confirmation",
   confirmed: "Confirmée",
   completed: "Terminée",
   cancelled: "Annulée",
+  refused: "Refusée",
+  no_show: "Client absent",
   checked_in: "Arrivée effectuée",
   checked_out: "Départ effectué",
 };
+
+export function bookingStatusLabel(status: string, viewedAt?: string | null) {
+  if (status === "pending" && !viewedAt) return "Nouvelle demande";
+  return bookingLabels[status] ?? status;
+}
+
+export function displayWhatsAppContact(phone?: string | null, waId?: string | null) {
+  const digits = (phone ?? "").replace(/\D/g, "");
+  if (digits.length >= 8) return { label: `+${digits}`, href: `https://wa.me/${digits}` };
+  if (waId && /@c\.us$/i.test(waId)) {
+    const local = waId.split("@")[0] ?? "";
+    if (/^\d{8,15}$/.test(local)) return { label: `+${local}`, href: `https://wa.me/${local}` };
+  }
+  if (waId && waId.trim()) return { label: "WhatsApp lié", href: null };
+  return { label: "Non renseigné", href: null };
+}
 
 export const orderLabels: Record<string, string> = {
   received: "Reçue",

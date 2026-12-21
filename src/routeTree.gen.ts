@@ -18,13 +18,16 @@ import { Route as InscriptionRouteImport } from './routes/inscription'
 import { Route as AdminIndexRouteImport } from './routes/admin.index'
 import { Route as AdminAbonnementsRouteImport } from './routes/admin.abonnements'
 import { Route as AdminAssistantRouteImport } from './routes/admin.assistant'
+import { Route as AdminAutomatisationsRouteImport } from './routes/admin.automatisations'
 import { Route as AdminClientsRouteImport } from './routes/admin.clients'
 import { Route as AdminCommandesRouteImport } from './routes/admin.commandes'
+import { Route as AdminConnaissancesRouteImport } from './routes/admin.connaissances'
 import { Route as AdminConversationsRouteImport } from './routes/admin.conversations'
 import { Route as AdminEtablissementsRouteImport } from './routes/admin.etablissements'
 import { Route as AdminOperateursRouteImport } from './routes/admin.operateurs'
 import { Route as AdminParametresRouteImport } from './routes/admin.parametres'
 import { Route as AdminReservationsRouteImport } from './routes/admin.reservations'
+import { Route as AdminSupervisionRouteImport } from './routes/admin.supervision'
 import { Route as AdminWhatsappRouteImport } from './routes/admin.whatsapp'
 import { Route as DashboardIndexRouteImport } from './routes/dashboard.index'
 import { Route as DashboardAbonnementRouteImport } from './routes/dashboard.abonnement'
@@ -35,6 +38,7 @@ import { Route as DashboardReservationsRouteImport } from './routes/dashboard.re
 import { Route as DashboardStatistiquesRouteImport } from './routes/dashboard.statistiques'
 import { Route as DashboardWhatsappRouteImport } from './routes/dashboard.whatsapp'
 import { Route as EtablissementIdRouteImport } from './routes/etablissement.$id'
+import { Route as RTokenRouteImport } from './routes/r.$token'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -81,6 +85,11 @@ const AdminAssistantRoute = AdminAssistantRouteImport.update({
   path: '/assistant',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminAutomatisationsRoute = AdminAutomatisationsRouteImport.update({
+  id: '/automatisations',
+  path: '/automatisations',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminClientsRoute = AdminClientsRouteImport.update({
   id: '/clients',
   path: '/clients',
@@ -89,6 +98,11 @@ const AdminClientsRoute = AdminClientsRouteImport.update({
 const AdminCommandesRoute = AdminCommandesRouteImport.update({
   id: '/commandes',
   path: '/commandes',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminConnaissancesRoute = AdminConnaissancesRouteImport.update({
+  id: '/connaissances',
+  path: '/connaissances',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminConversationsRoute = AdminConversationsRouteImport.update({
@@ -114,6 +128,11 @@ const AdminParametresRoute = AdminParametresRouteImport.update({
 const AdminReservationsRoute = AdminReservationsRouteImport.update({
   id: '/reservations',
   path: '/reservations',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminSupervisionRoute = AdminSupervisionRouteImport.update({
+  id: '/supervision',
+  path: '/supervision',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminWhatsappRoute = AdminWhatsappRouteImport.update({
@@ -166,6 +185,11 @@ const EtablissementIdRoute = EtablissementIdRouteImport.update({
   path: '/etablissement/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const RTokenRoute = RTokenRouteImport.update({
+  id: '/r/$token',
+  path: '/r/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -176,13 +200,16 @@ export interface FileRoutesByFullPath {
   '/inscription': typeof InscriptionRoute
   '/admin/abonnements': typeof AdminAbonnementsRoute
   '/admin/assistant': typeof AdminAssistantRoute
+  '/admin/automatisations': typeof AdminAutomatisationsRoute
   '/admin/clients': typeof AdminClientsRoute
   '/admin/commandes': typeof AdminCommandesRoute
+  '/admin/connaissances': typeof AdminConnaissancesRoute
   '/admin/conversations': typeof AdminConversationsRoute
   '/admin/etablissements': typeof AdminEtablissementsRoute
   '/admin/operateurs': typeof AdminOperateursRoute
   '/admin/parametres': typeof AdminParametresRoute
   '/admin/reservations': typeof AdminReservationsRoute
+  '/admin/supervision': typeof AdminSupervisionRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
   '/dashboard/abonnement': typeof DashboardAbonnementRoute
   '/dashboard/conversations': typeof DashboardConversationsRoute
@@ -192,6 +219,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/statistiques': typeof DashboardStatistiquesRoute
   '/dashboard/whatsapp': typeof DashboardWhatsappRoute
   '/etablissement/$id': typeof EtablissementIdRoute
+  '/r/$token': typeof RTokenRoute
   '/admin/': typeof AdminIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
 }
@@ -202,13 +230,16 @@ export interface FileRoutesByTo {
   '/inscription': typeof InscriptionRoute
   '/admin/abonnements': typeof AdminAbonnementsRoute
   '/admin/assistant': typeof AdminAssistantRoute
+  '/admin/automatisations': typeof AdminAutomatisationsRoute
   '/admin/clients': typeof AdminClientsRoute
   '/admin/commandes': typeof AdminCommandesRoute
+  '/admin/connaissances': typeof AdminConnaissancesRoute
   '/admin/conversations': typeof AdminConversationsRoute
   '/admin/etablissements': typeof AdminEtablissementsRoute
   '/admin/operateurs': typeof AdminOperateursRoute
   '/admin/parametres': typeof AdminParametresRoute
   '/admin/reservations': typeof AdminReservationsRoute
+  '/admin/supervision': typeof AdminSupervisionRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
   '/dashboard/abonnement': typeof DashboardAbonnementRoute
   '/dashboard/conversations': typeof DashboardConversationsRoute
@@ -218,6 +249,7 @@ export interface FileRoutesByTo {
   '/dashboard/statistiques': typeof DashboardStatistiquesRoute
   '/dashboard/whatsapp': typeof DashboardWhatsappRoute
   '/etablissement/$id': typeof EtablissementIdRoute
+  '/r/$token': typeof RTokenRoute
   '/admin': typeof AdminIndexRoute
   '/dashboard': typeof DashboardIndexRoute
 }
@@ -231,13 +263,16 @@ export interface FileRoutesById {
   '/inscription': typeof InscriptionRoute
   '/admin/abonnements': typeof AdminAbonnementsRoute
   '/admin/assistant': typeof AdminAssistantRoute
+  '/admin/automatisations': typeof AdminAutomatisationsRoute
   '/admin/clients': typeof AdminClientsRoute
   '/admin/commandes': typeof AdminCommandesRoute
+  '/admin/connaissances': typeof AdminConnaissancesRoute
   '/admin/conversations': typeof AdminConversationsRoute
   '/admin/etablissements': typeof AdminEtablissementsRoute
   '/admin/operateurs': typeof AdminOperateursRoute
   '/admin/parametres': typeof AdminParametresRoute
   '/admin/reservations': typeof AdminReservationsRoute
+  '/admin/supervision': typeof AdminSupervisionRoute
   '/admin/whatsapp': typeof AdminWhatsappRoute
   '/dashboard/abonnement': typeof DashboardAbonnementRoute
   '/dashboard/conversations': typeof DashboardConversationsRoute
@@ -247,6 +282,7 @@ export interface FileRoutesById {
   '/dashboard/statistiques': typeof DashboardStatistiquesRoute
   '/dashboard/whatsapp': typeof DashboardWhatsappRoute
   '/etablissement/$id': typeof EtablissementIdRoute
+  '/r/$token': typeof RTokenRoute
   '/admin/': typeof AdminIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
 }
@@ -261,13 +297,16 @@ export interface FileRouteTypes {
     | '/inscription'
     | '/admin/abonnements'
     | '/admin/assistant'
+    | '/admin/automatisations'
     | '/admin/clients'
     | '/admin/commandes'
+    | '/admin/connaissances'
     | '/admin/conversations'
     | '/admin/etablissements'
     | '/admin/operateurs'
     | '/admin/parametres'
     | '/admin/reservations'
+    | '/admin/supervision'
     | '/admin/whatsapp'
     | '/dashboard/abonnement'
     | '/dashboard/conversations'
@@ -277,6 +316,7 @@ export interface FileRouteTypes {
     | '/dashboard/statistiques'
     | '/dashboard/whatsapp'
     | '/etablissement/$id'
+    | '/r/$token'
     | '/admin/'
     | '/dashboard/'
   fileRoutesByTo: FileRoutesByTo
@@ -287,13 +327,16 @@ export interface FileRouteTypes {
     | '/inscription'
     | '/admin/abonnements'
     | '/admin/assistant'
+    | '/admin/automatisations'
     | '/admin/clients'
     | '/admin/commandes'
+    | '/admin/connaissances'
     | '/admin/conversations'
     | '/admin/etablissements'
     | '/admin/operateurs'
     | '/admin/parametres'
     | '/admin/reservations'
+    | '/admin/supervision'
     | '/admin/whatsapp'
     | '/dashboard/abonnement'
     | '/dashboard/conversations'
@@ -303,6 +346,7 @@ export interface FileRouteTypes {
     | '/dashboard/statistiques'
     | '/dashboard/whatsapp'
     | '/etablissement/$id'
+    | '/r/$token'
     | '/admin'
     | '/dashboard'
   id:
@@ -315,13 +359,16 @@ export interface FileRouteTypes {
     | '/inscription'
     | '/admin/abonnements'
     | '/admin/assistant'
+    | '/admin/automatisations'
     | '/admin/clients'
     | '/admin/commandes'
+    | '/admin/connaissances'
     | '/admin/conversations'
     | '/admin/etablissements'
     | '/admin/operateurs'
     | '/admin/parametres'
     | '/admin/reservations'
+    | '/admin/supervision'
     | '/admin/whatsapp'
     | '/dashboard/abonnement'
     | '/dashboard/conversations'
@@ -331,6 +378,7 @@ export interface FileRouteTypes {
     | '/dashboard/statistiques'
     | '/dashboard/whatsapp'
     | '/etablissement/$id'
+    | '/r/$token'
     | '/admin/'
     | '/dashboard/'
   fileRoutesById: FileRoutesById
@@ -343,6 +391,7 @@ export interface RootRouteChildren {
   EspaceRoute: typeof EspaceRoute
   InscriptionRoute: typeof InscriptionRoute
   EtablissementIdRoute: typeof EtablissementIdRoute
+  RTokenRoute: typeof RTokenRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -410,6 +459,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminAssistantRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/automatisations': {
+      id: '/admin/automatisations'
+      path: '/automatisations'
+      fullPath: '/admin/automatisations'
+      preLoaderRoute: typeof AdminAutomatisationsRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/clients': {
       id: '/admin/clients'
       path: '/clients'
@@ -422,6 +478,13 @@ declare module '@tanstack/react-router' {
       path: '/commandes'
       fullPath: '/admin/commandes'
       preLoaderRoute: typeof AdminCommandesRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/connaissances': {
+      id: '/admin/connaissances'
+      path: '/connaissances'
+      fullPath: '/admin/connaissances'
+      preLoaderRoute: typeof AdminConnaissancesRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/conversations': {
@@ -457,6 +520,13 @@ declare module '@tanstack/react-router' {
       path: '/reservations'
       fullPath: '/admin/reservations'
       preLoaderRoute: typeof AdminReservationsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/supervision': {
+      id: '/admin/supervision'
+      path: '/supervision'
+      fullPath: '/admin/supervision'
+      preLoaderRoute: typeof AdminSupervisionRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/whatsapp': {
@@ -529,19 +599,29 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof EtablissementIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/r/$token': {
+      id: '/r/$token'
+      path: '/r/$token'
+      fullPath: '/r/$token'
+      preLoaderRoute: typeof RTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 interface AdminRouteChildren {
   AdminAbonnementsRoute: typeof AdminAbonnementsRoute
   AdminAssistantRoute: typeof AdminAssistantRoute
+  AdminAutomatisationsRoute: typeof AdminAutomatisationsRoute
   AdminClientsRoute: typeof AdminClientsRoute
   AdminCommandesRoute: typeof AdminCommandesRoute
+  AdminConnaissancesRoute: typeof AdminConnaissancesRoute
   AdminConversationsRoute: typeof AdminConversationsRoute
   AdminEtablissementsRoute: typeof AdminEtablissementsRoute
   AdminOperateursRoute: typeof AdminOperateursRoute
   AdminParametresRoute: typeof AdminParametresRoute
   AdminReservationsRoute: typeof AdminReservationsRoute
+  AdminSupervisionRoute: typeof AdminSupervisionRoute
   AdminWhatsappRoute: typeof AdminWhatsappRoute
   AdminIndexRoute: typeof AdminIndexRoute
 }
@@ -549,13 +629,16 @@ interface AdminRouteChildren {
 const AdminRouteChildren: AdminRouteChildren = {
   AdminAbonnementsRoute: AdminAbonnementsRoute,
   AdminAssistantRoute: AdminAssistantRoute,
+  AdminAutomatisationsRoute: AdminAutomatisationsRoute,
   AdminClientsRoute: AdminClientsRoute,
   AdminCommandesRoute: AdminCommandesRoute,
+  AdminConnaissancesRoute: AdminConnaissancesRoute,
   AdminConversationsRoute: AdminConversationsRoute,
   AdminEtablissementsRoute: AdminEtablissementsRoute,
   AdminOperateursRoute: AdminOperateursRoute,
   AdminParametresRoute: AdminParametresRoute,
   AdminReservationsRoute: AdminReservationsRoute,
+  AdminSupervisionRoute: AdminSupervisionRoute,
   AdminWhatsappRoute: AdminWhatsappRoute,
   AdminIndexRoute: AdminIndexRoute,
 }
@@ -596,6 +679,7 @@ const rootRouteChildren: RootRouteChildren = {
   EspaceRoute: EspaceRoute,
   InscriptionRoute: InscriptionRoute,
   EtablissementIdRoute: EtablissementIdRoute,
+  RTokenRoute: RTokenRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
