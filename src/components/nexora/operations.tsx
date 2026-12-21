@@ -15,7 +15,7 @@ import {
 } from "@/lib/nexora/api";
 import { bookingLabels, displayWhatsAppContact, dollarsToCents, formatMoney, labelOf, modeLabels, orderLabels, tableStateLabels } from "@/lib/nexora/labels";
 import type { Category } from "@/lib/nexora/types";
-import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { getSupabase } from "@/lib/supabase/client";
 
 async function uploadOfferImage(businessId: string, folder: string, raw: FormDataEntryValue | null): Promise<string> {
   if (!(raw instanceof File) || raw.size === 0) return "";
@@ -23,7 +23,8 @@ async function uploadOfferImage(businessId: string, folder: string, raw: FormDat
   if (raw.size > 8 * 1024 * 1024) throw new Error("L’image ne doit pas dépasser 8 Mo.");
   const ext = (raw.name.split(".").pop() || "jpg").replace(/[^a-z0-9]/gi, "").toLowerCase() || "jpg";
   const path = `${businessId}/offers/${folder}-${Date.now()}.${ext}`;
-  const supabase = getSupabaseBrowserClient();
+  const supabase = getSupabase();
+  if (!supabase) throw new Error("Stockage Supabase non configuré.");
   const { error } = await supabase.storage.from("business-media").upload(path, raw, { contentType: raw.type, upsert: true });
   if (error) throw error;
   return path;

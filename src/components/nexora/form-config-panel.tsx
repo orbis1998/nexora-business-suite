@@ -5,7 +5,7 @@ import { Panel, fieldClass } from "@/components/nexora/ui";
 import { Button } from "@/components/ui/button";
 import { callRpc, fetchRpc } from "@/lib/nexora/api";
 import type { Category } from "@/lib/nexora/types";
-import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { getSupabase } from "@/lib/supabase/client";
 
 type SavedConfig = {
   form_config?: {
@@ -76,7 +76,8 @@ export function FormCustomizationPanel({ businessId, category }: { businessId: s
     }
     setUploadingPdf(true);
     try {
-      const supabase = getSupabaseBrowserClient();
+      const supabase = getSupabase();
+      if (!supabase) throw new Error("Stockage Supabase non configuré.");
       const path = `${businessId}/menu-${Date.now()}.pdf`;
       const { error } = await supabase.storage.from("business-media").upload(path, file, {
         contentType: "application/pdf",
