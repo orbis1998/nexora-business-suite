@@ -5,8 +5,8 @@ import { toast } from "sonner";
 import { PageHeader, Panel, StatusPill, fieldClass } from "@/components/nexora/ui";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { fetchMyBusinesses, type BusinessSummary } from "@/lib/nexora/api";
-import { bookingStatusLabel, displayWhatsAppContact, labelOf, bookingLabels } from "@/lib/nexora/labels";
+import { fetchMyBusinesses, fetchRestaurant, type BusinessSummary } from "@/lib/nexora/api";
+import { bookingStatusLabel, displayWhatsAppContact, formatMoney, labelOf, modeLabels, orderLabels, bookingLabels } from "@/lib/nexora/labels";
 import { callRpc, fetchMemberReservations, type ReservationRow } from "@/lib/nexora/workspace-api";
 import { useSession } from "@/lib/supabase/session";
 
@@ -29,6 +29,8 @@ function ReservationsPage() {
   const { session } = useSession();
   const [businesses, setBusinesses] = useState<BusinessSummary[]>([]);
   const [businessId, setBusinessId] = useState("");
+  const [activeSection, setActiveSection] = useState<"reservations" | "orders">("reservations");
+  const [orders, setOrders] = useState<Record<string, unknown>[]>([]);
   const [rows, setRows] = useState<ReservationRow[]>([]);
   const [status, setStatus] = useState("");
   const [kind, setKind] = useState("");
@@ -89,10 +91,40 @@ function ReservationsPage() {
     return () => { active = false; };
   }, [session]);
 
+  const currentBusiness = useMemo(
+    () => businesses.find((b) => b.id === businessId) ?? null,
+    [businesses, businessId],
+  );
+  const isRestaurant = currentBusiness?.category === "restaurant";
+
+  async function reloadOrders() {
+    if (!businessId || !isRestaurant) {
+      setOrders([]);
+      return;
+    }
+    try {
+      const data = await fetchRestaurant(businessId);
+      setOrders((data.orders as Record<string, unknown>[]) ?? []);
+    } catch {
+      setOrders([]);
+    }
+  }
+
   useEffect(() => {
     if (!businessId) return;
     void reload(0);
-  }, [businessId, status, kind, query, from, to]);
+    void reloadOrders();
+  }, [businessId, status, kind, query, from, to, isRestaurant]);
+
+  async function changeOrderStatus(orderId: string, nextStatus: string) {
+    try {
+      await callRpc("set_food_order_status", { p_id: orderId, p_status: nextStatus });
+      toast.success("Statut de commande mis à jour");
+      await reloadOrders();
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Mise à jour impossible");
+    }
+  }
 
   async function changeStatus(row: ReservationRow, nextStatus: string) {
     const fn = statusFunctions[row.kind];
@@ -220,6 +252,79 @@ function ReservationsPage() {
         )}
       />
 
+      {isRestaurant ? (
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant={activeSection === "reservations" ? "default" : "outline"}
+            onClick={() => setActiveSection("reservations")}
+          >
+            Réservations ({rows.length})
+          </Button>
+          <Button
+            type="button"
+            variant={activeSection === "orders" ? "default" : "outline"}
+            onClick={() => setActiveSection("orders")}
+          >
+            Commandes ({orders.length})
+          </Button>
+        </div>
+      ) : null}
+
+      {isRestaurant && activeSection === "orders" ? (
+        <Panel className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold">Commandes clients</h2>
+            <Button type="button" size="sm" variant="outline" onClick={() => void reloadOrders()}>Actualiser</Button>
+          </div>
+          {orders.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Aucune commande enregistrée pour ce restaurant.</p>
+          ) : (
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {orders.map((order) => {
+                const id = String(order["id"] ?? "");
+                const ref = String(order["ref"] ?? "");
+                const name = String(order["customer_name"] ?? "Client");
+                const mode = String(order["mode"] ?? "pickup");
+                const st = String(order["status"] ?? "received");
+                const total = Number(order["total_cents"] ?? 0);
+                const createdAt = String(order["created_at"] ?? "");
+                const wa = displayWhatsAppContact(String(order["customer_phone"] ?? ""), String(order["customer_wa_id"] ?? ""));
+                return (
+                  <article key={id} className="rounded-2xl border border-border bg-card p-4 shadow-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="rounded-md bg-secondary px-2 py-0.5 font-mono text-xs font-semibold">{ref || "CMD"}</span>
+                        <h3 className="mt-2 font-semibold">{name}</h3>
+                        <p className="text-xs text-muted-foreground">{wa.label} · {labelOf(modeLabels, mode)}</p>
+                      </div>
+                      <StatusPill value={labelOf(orderLabels, st)} />
+                    </div>
+                    <p className="mt-3 text-lg font-semibold text-primary">{formatMoney(total)}</p>
+                    {createdAt ? <p className="mt-1 text-[11px] text-muted-foreground">{new Date(createdAt).toLocaleString("fr-FR")}</p> : null}
+                    <div className="mt-3 flex flex-wrap gap-1.5 border-t border-border pt-3">
+                      {st === "received" ? (
+                        <>
+                          <Button type="button" size="sm" onClick={() => void changeOrderStatus(id, "preparing")}>En préparation</Button>
+                          <Button type="button" size="sm" variant="outline" onClick={() => void changeOrderStatus(id, "cancelled")}>Annuler</Button>
+                        </>
+                      ) : st === "preparing" ? (
+                        <>
+                          <Button type="button" size="sm" onClick={() => void changeOrderStatus(id, "ready")}>Marquer prête</Button>
+                          <Button type="button" size="sm" variant="outline" onClick={() => void changeOrderStatus(id, "cancelled")}>Annuler</Button>
+                        </>
+                      ) : st === "ready" ? (
+                        <Button type="button" size="sm" onClick={() => void changeOrderStatus(id, "delivered")}>Marquer livrée</Button>
+                      ) : null}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </Panel>
+      ) : (
+      <>
       {/* KPI Strip */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Panel className="p-4">
@@ -376,6 +481,8 @@ function ReservationsPage() {
         <Button type="button" variant="outline" disabled={offset === 0 || loading} onClick={() => void reload(Math.max(0, offset - 40))}>Précédent</Button>
         <Button type="button" variant="outline" disabled={rows.length < 40 || loading} onClick={() => void reload(offset + 40)}>Suivant</Button>
       </div>
+      </>
+      )}
 
       {/* Centered Detail Popup Modal */}
       <Dialog open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelected(null); }}>

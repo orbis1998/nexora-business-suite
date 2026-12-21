@@ -13,8 +13,21 @@ import {
   removeRow,
   updateRow,
 } from "@/lib/nexora/api";
-import { bookingLabels, dollarsToCents, formatMoney, labelOf, modeLabels, orderLabels, tableStateLabels } from "@/lib/nexora/labels";
+import { bookingLabels, displayWhatsAppContact, dollarsToCents, formatMoney, labelOf, modeLabels, orderLabels, tableStateLabels } from "@/lib/nexora/labels";
 import type { Category } from "@/lib/nexora/types";
+import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+
+async function uploadOfferImage(businessId: string, folder: string, raw: FormDataEntryValue | null): Promise<string> {
+  if (!(raw instanceof File) || raw.size === 0) return "";
+  if (!raw.type.startsWith("image/")) throw new Error("Sélectionnez une image valide (JPG, PNG, WebP).");
+  if (raw.size > 8 * 1024 * 1024) throw new Error("L’image ne doit pas dépasser 8 Mo.");
+  const ext = (raw.name.split(".").pop() || "jpg").replace(/[^a-z0-9]/gi, "").toLowerCase() || "jpg";
+  const path = `${businessId}/offers/${folder}-${Date.now()}.${ext}`;
+  const supabase = getSupabaseBrowserClient();
+  const { error } = await supabase.storage.from("business-media").upload(path, raw, { contentType: raw.type, upsert: true });
+  if (error) throw error;
+  return path;
+}
 
 type RecordRow = Record<string, unknown> & { id: string };
 
@@ -158,25 +171,31 @@ function RestaurantWorkspace({ businessId }: { businessId: string }) {
         </form>
       </Panel>
       <Panel>
-        <h2 className="font-semibold">Menu</h2>
-        <p className="mb-3 text-sm text-muted-foreground">Les prix affichés viennent des plats enregistrés. Une commande ne peut pas en proposer un autre.</p>
+        <h2 className="font-semibold">Menu & Plats (avec photos pour le carrousel)</h2>
+        <p className="mb-3 text-sm text-muted-foreground">Ajoutez vos plats, leurs prix, descriptions et photos. Les commandes clients utilisent uniquement ces tarifs.</p>
         <Table
-          headers={["Plat", "Catégorie", "Prix", "Disponible", ""]}
+          headers={["Plat & détail", "Catégorie", "Prix", "Photo", "Disponible", ""]}
           rows={menu.map((row) => [
-            text(row, "name"),
-            text(row, "category"),
+            <div key={`${row.id}-name`}>
+              <div className="font-medium">{text(row, "name")}</div>
+              {text(row, "description") ? <div className="text-xs text-muted-foreground">{text(row, "description")}</div> : null}
+            </div>,
+            text(row, "category") || "—",
             formatMoney(cents(row, "price_cents")),
+            text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
             text(row, "available") === "true" ? "Oui" : "Non",
             <button key={row.id} type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("menu_items", row.id, { available: text(row, "available") !== "true" }), "Menu mis à jour", reload)}>
               {text(row, "available") === "true" ? "Marquer épuisé" : "Remettre"}
             </button>,
           ])}
         />
-        <form className="mt-4 grid gap-3 sm:grid-cols-4" onSubmit={(event) => submitMenu(event, businessId, reload)}>
-          <Field label="Plat"><input name="name" required className={fieldClass} /></Field>
-          <Field label="Catégorie"><input name="category" className={fieldClass} /></Field>
+        <form className="mt-4 grid gap-3 sm:grid-cols-3" onSubmit={(event) => submitMenu(event, businessId, reload)}>
+          <Field label="Plat"><input name="name" required className={fieldClass} placeholder="Ex. Poulet Mayo" /></Field>
+          <Field label="Catégorie"><input name="category" className={fieldClass} placeholder="Entrée, Plat, Boisson…" /></Field>
           <Field label="Prix USD"><input name="price" type="number" min="0" step="0.01" required className={fieldClass} /></Field>
-          <Button type="submit" className="self-end">Ajouter</Button>
+          <Field label="Description / Ingrédients"><input name="description" className={fieldClass} placeholder="Accompagnements, sauce, portions…" /></Field>
+          <Field label="Photo du plat (pour carrousel)"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
+          <Button type="submit" className="self-end">Ajouter au menu</Button>
         </form>
       </Panel>
       <Panel>
@@ -226,7 +245,7 @@ function RestaurantWorkspace({ businessId }: { businessId: string }) {
               <div>{text(row, "customer_name")}</div>
               {text(row, "notes") ? <div className="mt-1 text-xs text-muted-foreground">{text(row, "notes")}</div> : null}
             </div>,
-            text(row, "customer_phone") || text(row, "customer_wa_id") || "—",
+            displayWhatsAppContact(text(row, "customer_phone"), text(row, "customer_wa_id")).label,
             labelOf(modeLabels, text(row, "mode")),
             formatMoney(cents(row, "total_cents")),
             <StatusButtons key={row.id} status={text(row, "status")} options={orderFlow[text(row, "status")] ?? []} labels={orderLabels} onPick={(status) => void run(() => callRpc("set_food_order_status", { p_id: row.id, p_status: status }), "Commande mise à jour", reload)} />,
@@ -283,23 +302,29 @@ function HotelWorkspace({ businessId }: { businessId: string }) {
     <div className="grid gap-6">
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       <Panel>
-        <h2 className="font-semibold">Types de chambres</h2>
+        <h2 className="font-semibold">Types de chambres (avec photos pour le carrousel)</h2>
         <Table
-          headers={["Type", "Tarif / nuit", "Inventaire", "Publié"]}
+          headers={["Type & détail", "Tarif / nuit", "Inventaire", "Photo", "Publié"]}
           rows={rooms.map((row) => [
-            text(row, "name"),
+            <div key={`${row.id}-room`}>
+              <div className="font-medium">{text(row, "name")}</div>
+              {text(row, "description") ? <div className="text-xs text-muted-foreground">{text(row, "description")}</div> : null}
+            </div>,
             formatMoney(cents(row, "nightly_cents")),
             text(row, "inventory"),
+            text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
             <button key={row.id} type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("room_types", row.id, { published: text(row, "published") !== "true" }), "Chambre mise à jour", reload)}>
               {text(row, "published") === "true" ? "Masquer" : "Publier"}
             </button>,
           ])}
         />
-        <form className="mt-4 grid gap-3 sm:grid-cols-4" onSubmit={(event) => submitRoom(event, businessId, reload)}>
-          <Field label="Type"><input name="name" required className={fieldClass} /></Field>
-          <Field label="Tarif USD"><input name="price" type="number" min="0" step="0.01" required className={fieldClass} /></Field>
+        <form className="mt-4 grid gap-3 sm:grid-cols-3" onSubmit={(event) => submitRoom(event, businessId, reload)}>
+          <Field label="Type de chambre"><input name="name" required className={fieldClass} placeholder="Suite VIP, Chambre Deluxe…" /></Field>
+          <Field label="Tarif / nuit USD"><input name="price" type="number" min="0" step="0.01" required className={fieldClass} /></Field>
           <Field label="Inventaire"><input name="inventory" type="number" min="1" required className={fieldClass} /></Field>
-          <Button type="submit" className="self-end">Ajouter</Button>
+          <Field label="Description / Équipements"><input name="description" className={fieldClass} placeholder="Lit king, climatisation, petit-déjeuner…" /></Field>
+          <Field label="Photo de la chambre"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
+          <Button type="submit" className="self-end">Ajouter la chambre</Button>
         </form>
       </Panel>
       <StayPanel
@@ -340,28 +365,34 @@ function ApartmentWorkspace({ businessId }: { businessId: string }) {
     <div className="grid gap-6">
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       <Panel>
-        <h2 className="font-semibold">Logements</h2>
+        <h2 className="font-semibold">Logements (avec photos pour le carrousel)</h2>
         <Table
-          headers={["Logement", "Capacité", "Nuit", "Semaine", "Caution", "Publié"]}
+          headers={["Logement & détail", "Capacité", "Nuit", "Semaine", "Caution", "Photo", "Publié"]}
           rows={listings.map((row) => [
-            text(row, "name"),
+            <div key={`${row.id}-apt`}>
+              <div className="font-medium">{text(row, "name")}</div>
+              {text(row, "description") ? <div className="text-xs text-muted-foreground">{text(row, "description")}</div> : null}
+            </div>,
             text(row, "capacity"),
             formatMoney(cents(row, "nightly_cents")),
             formatMoney(cents(row, "weekly_cents")),
             formatMoney(cents(row, "deposit_cents")),
+            text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
             <button key={row.id} type="button" className="text-xs text-primary underline" onClick={() => void run(() => updateRow("listings", row.id, { published: text(row, "published") !== "true" }), "Logement mis à jour", reload)}>
               {text(row, "published") === "true" ? "Masquer" : "Publier"}
             </button>,
           ])}
         />
         <form className="mt-4 grid gap-3 sm:grid-cols-3" onSubmit={(event) => submitListing(event, businessId, reload)}>
-          <Field label="Nom"><input name="name" required className={fieldClass} /></Field>
+          <Field label="Nom"><input name="name" required className={fieldClass} placeholder="Appartement 2 chambres Gombe…" /></Field>
           <Field label="Chambres"><input name="bedrooms" type="number" min="0" defaultValue="1" className={fieldClass} /></Field>
           <Field label="Capacité"><input name="capacity" type="number" min="1" required className={fieldClass} /></Field>
           <Field label="Nuit USD"><input name="nightly" type="number" min="0" step="0.01" required className={fieldClass} /></Field>
           <Field label="Semaine USD"><input name="weekly" type="number" min="0" step="0.01" className={fieldClass} /></Field>
           <Field label="Caution USD"><input name="deposit" type="number" min="0" step="0.01" className={fieldClass} /></Field>
-          <Button type="submit" className="w-fit">Ajouter</Button>
+          <Field label="Description / Détails"><input name="description" className={fieldClass} placeholder="Wi-Fi, groupe électrogène, piscine…" /></Field>
+          <Field label="Photo du logement"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
+          <Button type="submit" className="self-end">Ajouter le logement</Button>
         </form>
       </Panel>
       <StayPanel
@@ -403,22 +434,28 @@ function BeautyWorkspace({ businessId, timezone }: { businessId: string; timezon
     <div className="grid gap-6">
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       <Panel>
-        <h2 className="font-semibold">Prestations</h2>
+        <h2 className="font-semibold">Prestations (avec photos pour le carrousel)</h2>
         <Table
-          headers={["Prestation", "Durée", "Prix", "Active"]}
+          headers={["Prestation & détail", "Durée", "Prix", "Photo", "Active"]}
           rows={services.map((row) => [
-            text(row, "name"),
+            <div key={`${row.id}-svc`}>
+              <div className="font-medium">{text(row, "name")}</div>
+              {text(row, "description") ? <div className="text-xs text-muted-foreground">{text(row, "description")}</div> : null}
+            </div>,
             `${text(row, "duration_minutes")} min`,
             formatMoney(cents(row, "price_cents")),
+            text(row, "image_path") ? <StatusPill value="Photo ✓" /> : <span className="text-xs text-muted-foreground">—</span>,
             text(row, "active") === "true" ? "Oui" : "Non",
           ])}
         />
-        <form className="mt-4 grid gap-3 sm:grid-cols-4" onSubmit={(event) => submitService(event, businessId, reload)}>
-          <Field label="Prestation"><input name="name" required className={fieldClass} /></Field>
+        <form className="mt-4 grid gap-3 sm:grid-cols-3" onSubmit={(event) => submitService(event, businessId, reload)}>
+          <Field label="Prestation"><input name="name" required className={fieldClass} placeholder="Coiffure, Soin visage, Massage…" /></Field>
           <Field label="Catégorie"><input name="category" className={fieldClass} /></Field>
           <Field label="Durée (min)"><input name="duration" type="number" min="1" required className={fieldClass} /></Field>
           <Field label="Prix USD"><input name="price" type="number" min="0" step="0.01" required className={fieldClass} /></Field>
-          <Button type="submit" className="w-fit">Ajouter</Button>
+          <Field label="Description / Détails"><input name="description" className={fieldClass} placeholder="Produits utilisés, inclus dans le forfait…" /></Field>
+          <Field label="Photo de la prestation"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
+          <Button type="submit" className="w-fit">Ajouter la prestation</Button>
         </form>
       </Panel>
       <Panel>
@@ -530,9 +567,18 @@ function submitMenu(event: FormEvent<HTMLFormElement>, businessId: string, reloa
   const formElement = event.currentTarget;
   const form = new FormData(formElement);
   void run(async () => {
-    await insertRow("menu_items", { business_id: businessId, name: valueOf(form, "name"), category: valueOf(form, "category"), price_cents: dollarsToCents(valueOf(form, "price")), available: true });
+    const imagePath = await uploadOfferImage(businessId, "menu", form.get("photo"));
+    await insertRow("menu_items", {
+      business_id: businessId,
+      name: valueOf(form, "name"),
+      category: valueOf(form, "category"),
+      description: valueOf(form, "description"),
+      image_path: imagePath,
+      price_cents: dollarsToCents(valueOf(form, "price")),
+      available: true,
+    });
     formElement.reset();
-  }, "Plat ajouté", reload);
+  }, "Plat ajouté au menu", reload);
 }
 
 function submitReservation(event: FormEvent<HTMLFormElement>, businessId: string, reload: () => Promise<void>) {
@@ -577,12 +623,15 @@ function submitRoom(event: FormEvent<HTMLFormElement>, businessId: string, reloa
   const formElement = event.currentTarget;
   const form = new FormData(formElement);
   void run(async () => {
+    const imagePath = await uploadOfferImage(businessId, "room", form.get("photo"));
     await insertRow("room_types", {
       business_id: businessId,
       name: valueOf(form, "name"),
+      description: valueOf(form, "description"),
+      image_path: imagePath,
       nightly_cents: dollarsToCents(valueOf(form, "price")),
       inventory: Number(valueOf(form, "inventory")),
-      published: false,
+      published: true,
     });
     formElement.reset();
   }, "Type de chambre ajouté", reload);
@@ -593,15 +642,18 @@ function submitListing(event: FormEvent<HTMLFormElement>, businessId: string, re
   const formElement = event.currentTarget;
   const form = new FormData(formElement);
   void run(async () => {
+    const imagePath = await uploadOfferImage(businessId, "listing", form.get("photo"));
     await insertRow("listings", {
       business_id: businessId,
       name: valueOf(form, "name"),
+      description: valueOf(form, "description"),
+      image_path: imagePath,
       bedrooms: Number(valueOf(form, "bedrooms") || "1"),
       capacity: Number(valueOf(form, "capacity")),
       nightly_cents: dollarsToCents(valueOf(form, "nightly")),
       weekly_cents: dollarsToCents(valueOf(form, "weekly") || "0"),
       deposit_cents: dollarsToCents(valueOf(form, "deposit") || "0"),
-      published: false,
+      published: true,
     });
     formElement.reset();
   }, "Logement ajouté", reload);
@@ -628,10 +680,13 @@ function submitService(event: FormEvent<HTMLFormElement>, businessId: string, re
   const formElement = event.currentTarget;
   const form = new FormData(formElement);
   void run(async () => {
+    const imagePath = await uploadOfferImage(businessId, "service", form.get("photo"));
     await insertRow("beauty_services", {
       business_id: businessId,
       name: valueOf(form, "name"),
       category: valueOf(form, "category"),
+      description: valueOf(form, "description"),
+      image_path: imagePath,
       duration_minutes: Number(valueOf(form, "duration")),
       price_cents: dollarsToCents(valueOf(form, "price")),
       active: true,
