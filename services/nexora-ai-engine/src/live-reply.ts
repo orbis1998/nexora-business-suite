@@ -146,6 +146,7 @@ function isBriefGreeting(message: string) {
 function isActionRequest(message: string) {
   const value = normalize(message).replace(/\s+/g, " ").trim();
   if (/\b(?:annul|modifi|changer|deplac)\w*\b/.test(value)) return false;
+  if (/^(?:reserver|reservation|commander|prendre rendez[- ]?vous|formulaire)\b/.test(value)) return true;
   if (/\b(?:je (?:veux|voudrais|souhaite|desire) (?:faire (?:une )?reservation|reserver|commander|passer commande|prendre rendez[- ]?vous|une table|un table)|j'aimerais (?:reserver|commander|prendre rendez[- ]?vous|une table)|je reserve\b|nous (?:voulons|voudrions|souhaitons) (?:reserver|commander)|(?:reserver|reservation) (?:une table|un hotel|un logement|pour|le|a|au|du)|faire (?:une )?reservation|passer commande|commander (?:un|une|des|le|la)|prendre rendez[- ]?vous|book (?:a table|for)|place an order)\b/.test(value)) {
     return true;
   }
@@ -303,7 +304,7 @@ export async function groundedLiveReply(input: {
   media?: { path: string; media_type: string; caption: string }[];
   formBusinessId?: string | null;
   formCategory?: string | null;
-  businesses?: { id: string; name: string; city: string; commune: string; category: string }[];
+  businesses?: { id: string; name: string; city: string; commune: string; category: string; cover_path?: string | null }[];
 }> {
   const snippet = Array.isArray(input.snippet) ? input.snippet : [];
   const currentMatches = findBusinessMentions(input.message, input.catalog);
@@ -395,23 +396,61 @@ export async function groundedLiveReply(input: {
     } catch { /* knowledge optional */ }
   }
 
+  const wantsMedia = asksForMedia(input.message);
   let facts: string = policy.none;
   if (requestedCategory && categoryCatalog.length === 0 && (intent === "discover" || intent === "action" || intent === "availability" || intent === "clarify")) {
     const label = categoryNamesFr[requestedCategory] ?? requestedCategory;
     found = [];
     intent = "none";
     facts = `Aucun ${label} actif et approuvé n'est enregistré dans NEXORA pour le moment. Ne propose pas un établissement d'une autre catégorie.`;
+  } else if (wantsMedia && intent !== "action") {
+    const target = found[0] ?? remembered[0] ?? (categoryCatalog.length === 1 ? categoryCatalog[0] : undefined);
+    if (target) {
+      found = [target];
+      intent = "details";
+      const rows = await input.loadDetails("get_public_business_media", target.id).catch(() => []);
+      media = rows.flatMap((row) => {
+        const path = typeof row["object_path"] === "string" ? row["object_path"] : "";
+        const mediaType = typeof row["media_type"] === "string" ? row["media_type"] : "image";
+        if (!path) return [];
+        return [{
+          path,
+          media_type: mediaType,
+          caption: typeof row["alt_text"] === "string" && row["alt_text"].trim() ? row["alt_text"] : target.name,
+        }];
+      }).slice(0, 6);
+      const wantsVideo = /\bvid[eé]o/.test(normalize(input.message));
+      if (wantsVideo) {
+        const videos = media.filter((item) => item.media_type === "video");
+        media = videos;
+        facts = videos.length
+          ? `Voici la ou les vidéos publiées pour ${target.name} (${videos.length} fichier(s)). Présente-les brièvement sans dire qu'il n'y en a pas.`
+          : `Aucune vidéo publiée pour ${target.name} dans NEXORA.`;
+      } else {
+        facts = media.length
+          ? `Voici les médias publiés pour ${target.name} (${media.length} fichier(s) envoyés en pièce jointe). Présente-les brièvement et propose de réserver.`
+          : `Aucun média publié pour ${target.name} dans NEXORA.`;
+      }
+    } else {
+      facts = categoryCatalog.length > 0
+        ? `Pour quel établissement souhaitez-vous voir les photos ?\n${listEstablishments(categoryCatalog.slice(0, 6))}`
+        : policy.none;
+      found = categoryCatalog.slice(0, 6);
+    }
   } else if (intent === "discover") {
     const geo = extractGeo([input.message, ...snippet.map((turn) => turn.body)].join("\n"), categoryCatalog);
-    if (!geo.city) {
+    const distinctCities = [...new Set(categoryCatalog.map((row) => row.city).filter(Boolean))];
+    if (!geo.city && distinctCities.length > 1 && categoryCatalog.length > 6) {
       const label = requestedCategory ? (categoryNamesFr[requestedCategory] ?? "établissement") : "établissement";
-      facts = `Avec plaisir ! Dans quelle ville souhaitez-vous trouver un ${label} ?`;
+      facts = `Avec plaisir ! Dans quelle ville souhaitez-vous trouver un ${label} ? (${distinctCities.slice(0, 6).join(", ")})`;
     } else {
-      let scoped = categoryCatalog.filter((row) => normalize(row.city) === normalize(geo.city!));
+      let scoped = geo.city
+        ? categoryCatalog.filter((row) => normalize(row.city) === normalize(geo.city!))
+        : categoryCatalog;
       if (!geo.commune) {
         const communes = [...new Set(scoped.map((row) => row.commune).filter(Boolean))];
-        if (communes.length > 1) {
-          facts = `Dans quelle commune ou quel quartier de ${geo.city} souhaitez-vous aller ?`;
+        if (communes.length > 1 && scoped.length > 6) {
+          facts = `Dans quelle commune ou quel quartier${geo.city ? ` de ${geo.city}` : ""} souhaitez-vous aller ? (${communes.slice(0, 6).join(", ")})`;
         } else {
           found = scoped.slice(0, 6);
           facts = listEstablishments(found) || policy.none;
@@ -447,7 +486,7 @@ export async function groundedLiveReply(input: {
       ]);
       const guidance = formatGuidance(guidanceRows);
       if (guidance) {
-        operatorInstructions = [input.instructions.trim(), guidance].filter(Boolean).join("\n");
+        operatorInstructions = [operatorInstructions.trim(), guidance].filter(Boolean).join("\n\n");
       }
       const plan = await planChannelAction({
         apiKey: input.apiKey,
@@ -473,30 +512,6 @@ export async function groundedLiveReply(input: {
         formCategory = business.category;
       }
     }
-  } else if (asksForMedia(input.message) && found.length === 1 && found[0]) {
-    const rows = await input.loadDetails("get_public_business_media", found[0].id).catch(() => []);
-    media = rows.flatMap((row) => {
-      const path = typeof row["object_path"] === "string" ? row["object_path"] : "";
-      const mediaType = typeof row["media_type"] === "string" ? row["media_type"] : "image";
-      if (!path) return [];
-      return [{
-        path,
-        media_type: mediaType,
-        caption: typeof row["alt_text"] === "string" ? row["alt_text"] : found[0]!.name,
-      }];
-    }).slice(0, 6);
-    const wantsVideo = /\bvid[eé]o/.test(normalize(input.message));
-    if (wantsVideo) {
-      const videos = media.filter((item) => item.media_type === "video");
-      media = videos;
-      facts = videos.length
-        ? "Voici la ou les vidéos publiées pour cet établissement. Ne remplace jamais une vidéo demandée par une photo."
-        : "Aucune vidéo publiée pour cet établissement dans NEXORA.";
-    } else {
-      facts = media.length
-        ? "Voici les médias publiés pour cet établissement. Envoie uniquement ces fichiers enregistrés."
-        : "Aucun média publié pour cet établissement dans NEXORA.";
-    }
   } else if (intent === "details" && found.length === 1 && found[0]) {
     const row = found[0];
     const rpc = rpcForCategory[row.category];
@@ -505,7 +520,7 @@ export async function groundedLiveReply(input: {
       input.loadDetails("get_public_business_guidance", row.id).catch(() => []),
     ]);
     const guidance = formatGuidance(guidanceRows);
-    if (guidance) operatorInstructions = [input.instructions.trim(), guidance].filter(Boolean).join("\n");
+    if (guidance) operatorInstructions = [operatorInstructions.trim(), guidance].filter(Boolean).join("\n\n");
     const offers = items.slice(0, 8).flatMap((item) => {
       const name = item["name"];
       const price = item["price_cents"] ?? item["nightly_cents"];
@@ -517,11 +532,13 @@ export async function groundedLiveReply(input: {
       guidance,
       offers.join("\n") || "Aucune offre publiée dans NEXORA.",
     ].filter(Boolean).join("\n");
+    formBusinessId = row.id;
+    formCategory = row.category;
   } else if (intent === "clarify") {
-  facts = [
-    "Il manque une précision utile (type d'établissement, quartier ou nom).",
-    found.length ? listEstablishments(found) : "Aucune correspondance claire dans le registre pour le moment.",
-  ].join("\n\n");
+    facts = [
+      "Il manque une précision utile (type d'établissement, quartier ou nom).",
+      found.length ? listEstablishments(found) : "Aucune correspondance claire dans le registre pour le moment.",
+    ].join("\n\n");
   } else if (intent === "greeting") {
     facts = [
       "Réponds simplement à la salutation, sans reprendre un ancien sujet ni inventer une demande.",
@@ -554,6 +571,15 @@ export async function groundedLiveReply(input: {
       ...(clarification?.unavailable ? { unavailable: true } : {}),
       ...(clarification?.unavailableText ? { unavailableText: clarification.unavailableText } : {}),
     });
+    const actionBusinesses = clarification?.business
+      ? [{
+          id: clarification.business.id,
+          name: clarification.business.name,
+          city: clarification.business.city,
+          commune: clarification.business.commune,
+          category: clarification.business.category,
+        }]
+      : categoryCatalog.slice(0, 6).map(({ id, name, city, commune, category }) => ({ id, name, city, commune, category }));
     return {
       configured: true,
       text,
@@ -563,12 +589,22 @@ export async function groundedLiveReply(input: {
       media,
       formBusinessId,
       formCategory,
+      businesses: actionBusinesses,
     };
   }
 
-  const businesses = (intent === "discover" || intent === "details" || intent === "availability") && found.length > 0
-    ? found.slice(0, 6).map(({ id, name, city, commune, category }) => ({ id, name, city, commune, category }))
+  const rawBusinesses = (intent === "discover" || intent === "details" || intent === "availability" || wantsMedia) && found.length > 0
+    ? found.slice(0, 6)
     : [];
+  const businesses = await Promise.all(rawBusinesses.map(async ({ id, name, city, commune, category }) => {
+    let coverPath: string | null = null;
+    try {
+      const rows = await input.loadDetails("get_public_business_media", id);
+      const image = rows.find((row) => row["media_type"] !== "video" && typeof row["object_path"] === "string" && row["object_path"]);
+      if (image && typeof image["object_path"] === "string") coverPath = image["object_path"];
+    } catch { /* cover optional */ }
+    return { id, name, city, commune, category, cover_path: coverPath };
+  }));
 
   const composed = await composeReply({
     apiKey: input.apiKey,

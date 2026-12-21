@@ -13,6 +13,10 @@ type Incoming = {
   id: WhatsAppId; from?: WhatsAppId; chatId?: WhatsAppId; fromMe?: boolean; self?: string;
   isGroupMsg?: boolean; isMedia?: boolean; isNotification?: boolean; broadcast?: boolean | undefined;
   type?: string; mimetype?: string | undefined; body?: string | undefined; content?: string | undefined;
+  selectedButtonId?: string | undefined; selectedDisplayText?: string | undefined;
+  listResponse?: { title?: string; description?: string; singleSelectReply?: { selectedRowId?: string } } | undefined;
+  interactiveResponse?: { body?: string; id?: string } | undefined;
+  nativeFlowResponseMessage?: { name?: string; paramsJson?: string } | undefined;
 };
 type TextClient = {
   onMessage(cb: (message: Incoming) => void): unknown | Promise<unknown>;
@@ -48,7 +52,7 @@ export type LiveReply = {
   media?: { path: string; media_type: string; caption: string }[];
   form_business_id?: string | null;
   form_category?: string | null;
-  businesses?: { id: string; name: string; city: string; commune: string; category: string }[];
+  businesses?: { id: string; name: string; city: string; commune: string; category: string; cover_path?: string | null }[];
 };
 export type VoiceNoteReply = LiveReply & { transcript?: string; audio?: string | null };
 export type LiveBackend = {
@@ -156,6 +160,26 @@ export async function attachLiveAssistant(
     }
   }
   const sql = <T>(fn: string, body: object) => request<T>(supabase, `/rest/v1/rpc/${fn}`, { apikey: key, Authorization: `Bearer ${key}` }, { p_session_id: sessionId, ...body }, 10_000);
+  const rpcDirect = <T>(fn: string, body: object) => request<T>(supabase, `/rest/v1/rpc/${fn}`, { apikey: key, Authorization: `Bearer ${key}` }, body, 10_000);
+  async function signStoragePath(path: string): Promise<string | null> {
+    if (!supabase || !key || !path) return null;
+    try {
+      const signed = await http(`${supabase}/storage/v1/object/sign/business-media/${path}`, {
+        method: "POST",
+        headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ expiresIn: 3600 }),
+        signal: AbortSignal.timeout(10_000),
+        redirect: "error",
+      });
+      if (!signed.ok) return null;
+      const payload = await signed.json() as { signedURL?: string; signedUrl?: string };
+      const relative = payload.signedURL || payload.signedUrl;
+      if (!relative) return null;
+      return relative.startsWith("http") ? relative : `${supabase}/storage/v1${relative.startsWith("/") ? "" : "/"}${relative}`;
+    } catch {
+      return null;
+    }
+  }
   function phoneFromChat(chat: string) {
     const local = chat.split("@")[0] ?? "";
     return /^\d{8,15}$/.test(local) ? local : "";
@@ -263,10 +287,14 @@ export async function attachLiveAssistant(
     // OpenWA docs: voice notes arrive as type audio (ogg) or ptt.
     const voiceNote = incoming.type === "ptt" || incoming.type === "audio"
       || (incoming.isMedia === true && (mime.includes("ogg") || mime.includes("opus") || mime.startsWith("audio/")));
-    const body = incoming.body || incoming.content;
-    const text = typeof body === "string" ? body.trim().slice(0, 4000) : "";
-    if (!id || (!voiceNote && (!text || incoming.isMedia ||
-      (incoming.type !== undefined && incoming.type !== "chat" && incoming.type !== "text")))) {
+    const interactiveReplyType = incoming.type === "buttons_response"
+      || incoming.type === "list_response"
+      || incoming.type === "template_button_reply"
+      || incoming.type === "interactive_response"
+      || incoming.type === "interactive";
+    const text = extractIncomingText(incoming);
+    if (!id || (!voiceNote && (!text || (!interactiveReplyType && incoming.isMedia) ||
+      (incoming.type !== undefined && incoming.type !== "chat" && incoming.type !== "text" && !interactiveReplyType)))) {
       if (source === "message") console.info(`openwa:text-skipped non-text-or-missing-id type=${safeMsgType(incoming.type)}`);
       return;
     }
@@ -353,7 +381,7 @@ export async function attachLiveAssistant(
       const appUrl = (env["PUBLIC_APP_URL"] || env["VITE_PUBLIC_APP_URL"] || "").replace(/\/+$/, "");
       if (reply.form_business_id && !voiceNote) {
         try {
-          const token = await sql<string | null>("create_booking_form_token", {
+          const token = await rpcDirect<string | null>("create_booking_form_token", {
             p_business_id: reply.form_business_id,
             p_category: reply.form_category || "restaurant",
             p_customer_wa_id: chat,
@@ -361,9 +389,11 @@ export async function attachLiveAssistant(
             p_conversation_id: conversation,
           });
           if (token && appUrl) {
-            outboundText = `${outboundText.trim()}\n\nVous pouvez aussi compléter ce formulaire sécurisé : ${appUrl}/r/${token}`;
+            outboundText = `${outboundText.trim()}\n\nFormulaire sécurisé : ${appUrl}/r/${token}`;
           }
-        } catch { /* form link optional */ }
+        } catch (error) {
+          console.warn(`openwa:form-token-failed ${safeStage(error)}`);
+        }
       }
       let sentId: string | null = null;
       try {
@@ -375,17 +405,42 @@ export async function attachLiveAssistant(
           const businesses = !voiceNote && Array.isArray(reply.businesses) ? reply.businesses : [];
           if (!audioOut && businesses.length > 0 && client.sendInteractive) {
             try {
-              const rendered = businesses.length === 1
-                ? renderInteractive({
-                    kind: "buttons",
+              let rendered: ReturnType<typeof renderInteractive> | null = null;
+              if (businesses.length === 1 && businesses[0]) {
+                const b = businesses[0];
+                rendered = renderInteractive({
+                  kind: "buttons",
+                  conversationId: conversation || "nexora",
+                  body: outboundText.slice(0, 1000),
+                  choices: [
+                    { key: `book${b.id.slice(0, 8)}`, label: "Réserver" },
+                    { key: `media${b.id.slice(0, 8)}`, label: "Voir les photos" },
+                    { key: `info${b.id.slice(0, 8)}`, label: "Menu & tarifs" },
+                  ],
+                });
+              } else if (businesses.length > 1) {
+                const signedCards = (await Promise.all(businesses.slice(0, 6).map(async (b) => {
+                  const imageUrl = b.cover_path ? await signStoragePath(b.cover_path) : null;
+                  return { business: b, imageUrl };
+                }))).filter((entry): entry is { business: typeof businesses[number]; imageUrl: string } =>
+                  Boolean(entry.imageUrl && /^https:\/\/.+/i.test(entry.imageUrl)),
+                );
+                if (signedCards.length >= 2) {
+                  rendered = renderInteractive({
+                    kind: "carousel",
                     conversationId: conversation || "nexora",
                     body: outboundText.slice(0, 1000),
-                    choices: [
-                      { key: `book${businesses[0]!.id.slice(0, 8)}`, label: "Réserver" },
-                      { key: `media${businesses[0]!.id.slice(0, 8)}`, label: "Voir les photos" },
-                    ],
-                  })
-                : renderInteractive({
+                    cards: signedCards.map(({ business: b, imageUrl }) => ({
+                      body: `${b.name}${b.commune || b.city ? ` · ${b.commune || b.city}` : ""}`,
+                      imageUrl,
+                      choices: [
+                        { key: `book${b.id.slice(0, 8)}`, label: "Réserver" },
+                        { key: `media${b.id.slice(0, 8)}`, label: "Voir les photos" },
+                      ],
+                    })),
+                  });
+                } else {
+                  rendered = renderInteractive({
                     kind: "list",
                     conversationId: conversation || "nexora",
                     body: outboundText.slice(0, 1000),
@@ -396,7 +451,9 @@ export async function attachLiveAssistant(
                       description: [b.category, b.commune || b.city].filter(Boolean).join(" · ").slice(0, 72),
                     })),
                   });
-              if (rendered.mode === "interactive") {
+                }
+              }
+              if (rendered && rendered.mode === "interactive") {
                 result = await client.sendInteractive(chat, rendered.content);
                 if (result) console.info(`openwa:interactive-accepted type=${rendered.content.type}`);
               }
@@ -425,18 +482,8 @@ export async function attachLiveAssistant(
           if (!voiceNote && Array.isArray(reply.media) && reply.media.length > 0 && supabase && key) {
             for (const item of reply.media.slice(0, 6)) {
               try {
-                const signed = await http(`${supabase}/storage/v1/object/sign/business-media/${item.path}`, {
-                  method: "POST",
-                  headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-                  body: JSON.stringify({ expiresIn: 3600 }),
-                  signal: AbortSignal.timeout(10_000),
-                  redirect: "error",
-                });
-                if (!signed.ok) continue;
-                const payload = await signed.json() as { signedURL?: string; signedUrl?: string };
-                const relative = payload.signedURL || payload.signedUrl;
-                if (!relative) continue;
-                const url = relative.startsWith("http") ? relative : `${supabase}/storage/v1${relative.startsWith("/") ? "" : "/"}${relative}`;
+                const url = await signStoragePath(item.path);
+                if (!url) continue;
                 if (item.media_type === "video") {
                   if (client.sendFile) await client.sendFile(chat, url, "video.mp4", item.caption.slice(0, 200));
                   else await client.sendText(chat, `${item.caption || "Vidéo"} : ${url}`);
@@ -634,4 +681,31 @@ export function safeStage(error: unknown) {
 
 function safeMsgType(value: unknown) {
   return typeof value === "string" && /^[a-z0-9_]{1,32}$/i.test(value) ? value : "unset";
+}
+
+export function extractIncomingText(incoming: Incoming): string {
+  const candidates: unknown[] = [
+    incoming.selectedDisplayText,
+    incoming.listResponse?.title,
+    incoming.interactiveResponse?.body,
+    incoming.body,
+    incoming.content,
+    incoming.selectedButtonId,
+    incoming.listResponse?.singleSelectReply?.selectedRowId,
+    incoming.interactiveResponse?.id,
+  ];
+  if (incoming.nativeFlowResponseMessage?.paramsJson) {
+    try {
+      const parsed = JSON.parse(incoming.nativeFlowResponseMessage.paramsJson) as {
+        display_text?: string; text?: string; title?: string; id?: string;
+      };
+      candidates.unshift(parsed.display_text, parsed.text, parsed.title, parsed.id);
+    } catch { /* ignore invalid json */ }
+  }
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.trim()) {
+      return candidate.trim().slice(0, 4000);
+    }
+  }
+  return "";
 }

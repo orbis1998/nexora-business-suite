@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { PageHeader, Panel, StatusPill, fieldClass } from "@/components/nexora/ui";
-import { WhatsAppPlayground, type PlaygroundBusiness, type PlaygroundMedia } from "@/components/nexora/whatsapp-playground";
+import { WhatsAppPlayground, type PlaygroundBusiness, type PlaygroundMedia, type PlaygroundTurn } from "@/components/nexora/whatsapp-playground";
 import { Button } from "@/components/ui/button";
 import { callRpc, fetchAdminBusinesses, fetchRpc, type AdminBusiness } from "@/lib/nexora/api";
 import { simulateWhatsAppReply } from "@/lib/nexora/assistant.functions";
@@ -35,6 +35,7 @@ function KnowledgePage() {
   const [editing, setEditing] = useState<Doc | null>(null);
   const [testMessage, setTestMessage] = useState("Je cherche un hôtel à Kinshasa");
   const [testing, setTesting] = useState(false);
+  const [chatHistory, setChatHistory] = useState<PlaygroundTurn[]>([]);
   const [simResult, setSimResult] = useState<{
     text: string;
     businesses: PlaygroundBusiness[];
@@ -44,15 +45,24 @@ function KnowledgePage() {
     error: string | null;
   } | null>(null);
 
-  async function runPlayground(prompt = testMessage) {
+  async function runPlayground(prompt = testMessage, resetHistory = false) {
     if (!prompt.trim() || !session?.access_token) return;
     setTesting(true);
+    const baseHistory = resetHistory ? [] : chatHistory;
+    const previousReply = [...baseHistory].reverse().find((t) => t.role === "assistant")?.body ?? "";
     try {
       const res = await simulateWhatsAppReply({
-        data: { accessToken: session.access_token, message: prompt.trim() },
+        data: {
+          accessToken: session.access_token,
+          message: prompt.trim(),
+          previous: previousReply,
+          snippet: baseHistory,
+        },
       });
+      const replyText = res.text || res.error || "Aucune réponse.";
+      setChatHistory([...baseHistory, { role: "client", body: prompt.trim() }, { role: "assistant", body: replyText }].slice(-10));
       setSimResult({
-        text: res.text || res.error || "Aucune réponse.",
+        text: replyText,
         businesses: res.businesses ?? [],
         media: res.media ?? [],
         formCategory: res.formCategory ?? null,
@@ -235,12 +245,30 @@ function KnowledgePage() {
             onChange={(event) => setTestMessage(event.target.value)}
             placeholder="Posez une question comme un client WhatsApp…"
           />
-          <Button type="submit" disabled={testing}>{testing ? "Test en cours…" : "Tester l’IA"}</Button>
+          <Button type="submit" disabled={testing}>{testing ? "Test en cours…" : "Envoyer"}</Button>
+          {chatHistory.length > 0 ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setChatHistory([]);
+                setSimResult(null);
+              }}
+            >
+              Nouvelle conversation
+            </Button>
+          ) : null}
         </form>
         <WhatsAppPlayground
-          text={simResult?.text ?? "Cliquez sur un exemple ci-dessus ou tapez un message client pour voir la réponse réelle de NEXORA et le payload OpenWA."}
+          text={simResult?.text ?? "Cliquez sur un exemple ci-dessus ou tapez un message client pour tester la conversation réelle (les boutons, listes et carrousels sont cliquables)."}
           businesses={simResult?.businesses ?? []}
           media={simResult?.media ?? []}
+          history={chatHistory.slice(0, -1)}
+          loading={testing}
+          onSelectAction={(msg) => {
+            setTestMessage(msg);
+            void runPlayground(msg, false);
+          }}
           formCategory={simResult?.formCategory ?? null}
           defaultMode={
             simResult?.media?.length

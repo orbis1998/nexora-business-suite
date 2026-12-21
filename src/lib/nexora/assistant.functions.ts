@@ -85,13 +85,55 @@ export const composeCustomerReply = createServerFn({ method: "POST" })
     }
   });
 
+async function signBusinessMediaUrl(
+  supabase: string,
+  authToken: string,
+  anonKey: string,
+  objectPath: string,
+): Promise<string> {
+  if (!supabase || !objectPath) return "";
+  try {
+    const res = await fetch(`${supabase}/storage/v1/object/sign/business-media/${objectPath}`, {
+      method: "POST",
+      headers: {
+        apikey: anonKey || authToken,
+        Authorization: `Bearer ${authToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ expiresIn: 3600 }),
+    });
+    if (!res.ok) return "";
+    const payload = (await res.json()) as { signedURL?: string; signedUrl?: string };
+    const relative = payload.signedURL || payload.signedUrl;
+    if (!relative) return "";
+    return relative.startsWith("http")
+      ? relative
+      : `${supabase}/storage/v1${relative.startsWith("/") ? "" : "/"}${relative}`;
+  } catch {
+    return "";
+  }
+}
+
 export const simulateWhatsAppReply = createServerFn({ method: "POST" })
-  .validator((data: { accessToken?: string; message?: string; previous?: string }) => {
+  .validator((data: {
+    accessToken?: string;
+    message?: string;
+    previous?: string;
+    snippet?: { role: string; body: string }[];
+  }) => {
     if (!data || typeof data.message !== "string") throw new Error("Message requis");
+    const snippet = Array.isArray(data.snippet)
+      ? data.snippet
+          .filter((row): row is { role: string; body: string } =>
+            Boolean(row && typeof row.role === "string" && typeof row.body === "string" && row.body.trim()),
+          )
+          .slice(-10)
+      : [];
     return {
       accessToken: typeof data.accessToken === "string" ? data.accessToken : "",
       message: data.message,
       previous: typeof data.previous === "string" ? data.previous : "",
+      snippet,
     };
   })
   .handler(async ({ data }) => {
@@ -107,11 +149,13 @@ export const simulateWhatsAppReply = createServerFn({ method: "POST" })
       const catalog = await loadRows("", "");
       const supabase = env.supabaseUrl?.replace(/\/$/, "") ?? "";
       const anon = env.anonKey ?? "";
+      const storageToken = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() || data.accessToken || anon;
       const reply = await groundedLiveReply({
         apiKey,
         message: data.message,
         previous: data.previous,
         instructions: "",
+        snippet: data.snippet,
         catalog,
         allowActions: true,
         async loadDetails(rpc, id) {
@@ -137,15 +181,20 @@ export const simulateWhatsAppReply = createServerFn({ method: "POST" })
           return Array.isArray(payload) ? (payload as Record<string, unknown>[]) : [];
         },
       });
+      const signedMedia = await Promise.all((reply.media ?? []).map(async (m) => ({
+        ...m,
+        url: await signBusinessMediaUrl(supabase, storageToken, anon, m.path),
+      })));
+      const signedBusinesses = await Promise.all((reply.businesses ?? []).map(async (b) => ({
+        ...b,
+        imageUrl: b.cover_path ? await signBusinessMediaUrl(supabase, storageToken, anon, b.cover_path) : "",
+      })));
       return {
         configured: reply.configured,
         text: reply.text,
         error: reply.error,
-        businesses: reply.businesses ?? [],
-        media: (reply.media ?? []).map((m) => ({
-          ...m,
-          url: supabase ? `${supabase}/storage/v1/object/public/business-media/${m.path}` : "",
-        })),
+        businesses: signedBusinesses,
+        media: signedMedia,
         formBusinessId: reply.formBusinessId ?? null,
         formCategory: reply.formCategory ?? null,
       };
