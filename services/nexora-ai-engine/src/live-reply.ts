@@ -305,6 +305,7 @@ export async function groundedLiveReply(input: {
   formBusinessId?: string | null;
   formCategory?: string | null;
   businesses?: { id: string; name: string; city: string; commune: string; category: string; cover_path?: string | null }[];
+  interactiveMode?: "form" | "media_carousel" | "details" | "discover" | "none";
 }> {
   const snippet = Array.isArray(input.snippet) ? input.snippet : [];
   const currentMatches = findBusinessMentions(input.message, input.catalog);
@@ -563,23 +564,23 @@ export async function groundedLiveReply(input: {
     };
   }
 
-  // Do not let free-form generation turn an incomplete or failed plan into a false booking confirmation.
+  // Send the booking/order form directly when the establishment is identified instead of interrogating field by field.
   if (intent === "action") {
-    const text = composeActionClarification({
-      ...(clarification?.business ? { business: clarification.business } : {}),
-      missingFields: clarification?.missingFields ?? ["intent"],
-      ...(clarification?.unavailable ? { unavailable: true } : {}),
-      ...(clarification?.unavailableText ? { unavailableText: clarification.unavailableText } : {}),
-    });
-    const actionBusinesses = clarification?.business
-      ? [{
-          id: clarification.business.id,
-          name: clarification.business.name,
-          city: clarification.business.city,
-          commune: clarification.business.commune,
-          category: clarification.business.category,
-        }]
-      : categoryCatalog.slice(0, 6).map(({ id, name, city, commune, category }) => ({ id, name, city, commune, category }));
+    const business = clarification?.business;
+    const directForm = Boolean(business && formBusinessId && !clarification?.unavailable);
+    const text = directForm
+      ? `Parfait ! Remplissez directement le formulaire ci-dessous pour finaliser votre demande chez ${business!.name}.`
+      : composeActionClarification({
+          ...(business ? { business } : {}),
+          missingFields: clarification?.missingFields ?? ["intent"],
+          ...(clarification?.unavailable ? { unavailable: true } : {}),
+          ...(clarification?.unavailableText ? { unavailableText: clarification.unavailableText } : {}),
+        });
+    const actionBusinesses = directForm
+      ? []
+      : business
+        ? []
+        : categoryCatalog.slice(0, 6).map(({ id, name, city, commune, category }) => ({ id, name, city, commune, category }));
     return {
       configured: true,
       text,
@@ -590,6 +591,7 @@ export async function groundedLiveReply(input: {
       formBusinessId,
       formCategory,
       businesses: actionBusinesses,
+      interactiveMode: directForm ? "form" : actionBusinesses.length > 0 ? "discover" : "none",
     };
   }
 
@@ -605,6 +607,8 @@ export async function groundedLiveReply(input: {
     } catch { /* cover optional */ }
     return { id, name, city, commune, category, cover_path: coverPath };
   }));
+  const interactiveMode: "form" | "media_carousel" | "details" | "discover" | "none" =
+    wantsMedia ? "media_carousel" : intent === "details" ? "details" : businesses.length > 0 ? "discover" : "none";
 
   const composed = await composeReply({
     apiKey: input.apiKey,
@@ -617,7 +621,7 @@ export async function groundedLiveReply(input: {
   });
   const usage = mergeUsage(mergeUsage(classify.usage, actionUsage), composed.usage);
   if (composed.error || !composed.configured) {
-    return { ...composed, text: composed.text || facts.slice(0, 900), usage, media, formBusinessId, formCategory, businesses };
+    return { ...composed, text: composed.text || facts.slice(0, 900), usage, media, formBusinessId, formCategory, businesses, interactiveMode };
   }
   const text = composed.text.trim() || facts.slice(0, 900);
   return {
@@ -630,6 +634,7 @@ export async function groundedLiveReply(input: {
     formBusinessId,
     formCategory,
     businesses,
+    interactiveMode,
   };
 }
 

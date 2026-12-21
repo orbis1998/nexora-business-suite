@@ -53,6 +53,7 @@ export type LiveReply = {
   form_business_id?: string | null;
   form_category?: string | null;
   businesses?: { id: string; name: string; city: string; commune: string; category: string; cover_path?: string | null }[];
+  interactive_mode?: "form" | "media_carousel" | "details" | "discover" | "none";
 };
 export type VoiceNoteReply = LiveReply & { transcript?: string; audio?: string | null };
 export type LiveBackend = {
@@ -378,7 +379,10 @@ export async function attachLiveAssistant(
       }
       if (!reply?.configured || !reply.text?.trim()) { console.warn("openwa:text-empty-reply"); return; }
       let outboundText = reply.text;
-      const appUrl = (env["PUBLIC_APP_URL"] || env["VITE_PUBLIC_APP_URL"] || "").replace(/\/+$/, "");
+      const appUrl = (
+        env["PUBLIC_APP_URL"] || env["VITE_PUBLIC_APP_URL"] || env["APP_URL"] || env["SITE_URL"] || ""
+      ).trim().replace(/\/+$/, "");
+      let generatedFormUrl: string | null = null;
       if (reply.form_business_id && !voiceNote) {
         try {
           const token = await rpcDirect<string | null>("create_booking_form_token", {
@@ -389,7 +393,10 @@ export async function attachLiveAssistant(
             p_conversation_id: conversation,
           });
           if (token && appUrl) {
-            outboundText = `${outboundText.trim()}\n\nFormulaire sécurisé : ${appUrl}/r/${token}`;
+            generatedFormUrl = `${appUrl}/r/${token}`;
+            outboundText = `${outboundText.trim()}\n\n👉 Ouvrir le formulaire : ${generatedFormUrl}`;
+          } else if (token && !appUrl) {
+            console.warn("openwa:form-url-missing-public-app-url");
           }
         } catch (error) {
           console.warn(`openwa:form-token-failed ${safeStage(error)}`);
@@ -402,21 +409,63 @@ export async function attachLiveAssistant(
         try {
           const audioOut = voiceNote && "audio" in reply ? reply.audio : null;
           let result: string | boolean = false;
+          let imagesSentInCarousel = false;
           const businesses = !voiceNote && Array.isArray(reply.businesses) ? reply.businesses : [];
-          if (!audioOut && businesses.length > 0 && client.sendInteractive) {
+          const interactiveMode = reply.interactive_mode ?? (businesses.length > 0 ? "discover" : "none");
+          const mediaItems = !voiceNote && Array.isArray(reply.media) ? reply.media.slice(0, 6) : [];
+
+          if (!audioOut && interactiveMode === "media_carousel" && mediaItems.length > 0 && client.sendInteractive) {
+            const imageEntries = mediaItems.filter((item) => item.media_type !== "video");
+            const signedImages = (await Promise.all(imageEntries.map(async (item) => ({
+              caption: item.caption || businesses[0]?.name || "Photo",
+              url: await signStoragePath(item.path),
+            })))).filter((entry): entry is { caption: string; url: string } =>
+              Boolean(entry.url && /^https:\/\/.+/i.test(entry.url)),
+            );
+            if (signedImages.length >= 2) {
+              try {
+                const rendered = renderInteractive({
+                  kind: "carousel",
+                  conversationId: conversation || "nexora",
+                  body: outboundText.slice(0, 1000),
+                  cards: signedImages.map((img, idx) => ({
+                    body: img.caption.slice(0, 200),
+                    imageUrl: img.url,
+                    choices: [{ key: `bookimg${idx}`, label: "Réserver" }],
+                  })),
+                });
+                if (rendered.mode === "interactive") {
+                  result = await client.sendInteractive(chat, rendered.content);
+                  if (result) {
+                    imagesSentInCarousel = true;
+                    console.info(`openwa:interactive-accepted type=carousel count=${signedImages.length}`);
+                  }
+                }
+              } catch {
+                console.warn("openwa:media-carousel-fallback");
+                result = false;
+              }
+            }
+          } else if (!audioOut && interactiveMode !== "form" && interactiveMode !== "none" && businesses.length > 0 && client.sendInteractive) {
             try {
               let rendered: ReturnType<typeof renderInteractive> | null = null;
               if (businesses.length === 1 && businesses[0]) {
                 const b = businesses[0];
+                const choices = interactiveMode === "details"
+                  ? [
+                      { key: `book${b.id.slice(0, 8)}`, label: "Réserver" },
+                      { key: `media${b.id.slice(0, 8)}`, label: "Voir les photos" },
+                    ]
+                  : [
+                      { key: `book${b.id.slice(0, 8)}`, label: "Réserver" },
+                      { key: `media${b.id.slice(0, 8)}`, label: "Voir les photos" },
+                      { key: `info${b.id.slice(0, 8)}`, label: "Menu & tarifs" },
+                    ];
                 rendered = renderInteractive({
                   kind: "buttons",
                   conversationId: conversation || "nexora",
                   body: outboundText.slice(0, 1000),
-                  choices: [
-                    { key: `book${b.id.slice(0, 8)}`, label: "Réserver" },
-                    { key: `media${b.id.slice(0, 8)}`, label: "Voir les photos" },
-                    { key: `info${b.id.slice(0, 8)}`, label: "Menu & tarifs" },
-                  ],
+                  choices,
                 });
               } else if (businesses.length > 1) {
                 const signedCards = (await Promise.all(businesses.slice(0, 6).map(async (b) => {
@@ -463,7 +512,7 @@ export async function attachLiveAssistant(
             }
           }
           if (!result) {
-            if (!audioOut && businesses.length > 0 && appUrl) {
+            if (!audioOut && !generatedFormUrl && interactiveMode !== "form" && businesses.length > 0 && appUrl) {
               const links = businesses.slice(0, 4).map((b) => `• ${b.name} : ${appUrl}/etablissement/${b.id}`).join("\n");
               if (links && !outboundText.includes("/etablissement/")) {
                 outboundText = `${outboundText.trim()}\n\n${links}`;
@@ -479,8 +528,11 @@ export async function attachLiveAssistant(
           } else if (result === true) {
             console.info(audioOut && client.sendPtt ? "openwa:voice-note-accepted" : "openwa:text-accepted");
           } else console.warn("openwa:text-send-not-confirmed");
-          if (!voiceNote && Array.isArray(reply.media) && reply.media.length > 0 && supabase && key) {
-            for (const item of reply.media.slice(0, 6)) {
+          const remainingMedia = imagesSentInCarousel
+            ? mediaItems.filter((item) => item.media_type === "video")
+            : mediaItems;
+          if (!voiceNote && remainingMedia.length > 0 && supabase && key) {
+            for (const item of remainingMedia) {
               try {
                 const url = await signStoragePath(item.path);
                 if (!url) continue;
