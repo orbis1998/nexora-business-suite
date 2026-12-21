@@ -263,6 +263,22 @@ function asksForMedia(message: string) {
   return /\b(?:photo|photos|image|images|galerie|video|vid[eé]o|medias?|visuel)\b/.test(normalize(message));
 }
 
+const categoryNamesFr: Record<string, string> = {
+  restaurant: "restaurant",
+  hotel: "hôtel",
+  apartment: "logement",
+  beauty: "salon de beauté",
+};
+
+function detectRequestedCategory(message: string): "restaurant" | "hotel" | "apartment" | "beauty" | null {
+  const normalized = normalize(message);
+  if (/\b(?:hotel|hotels|chambre|chambres|suite|suites|nuitee|nuitees)\b/.test(normalized)) return "hotel";
+  if (/\b(?:appartement|appartements|logement|logements|studio|studios|villa|villas|meuble|meubles)\b/.test(normalized)) return "apartment";
+  if (/\b(?:salon|salons|coiffure|coiffeur|beaute|spa|massage|onglerie|manucure|pedicure|barbier)\b/.test(normalized)) return "beauty";
+  if (/\b(?:restaurant|restaurants|resto|restos|table|tables|manger|diner|dejeuner|menu|plat|plats|cuisine)\b/.test(normalized)) return "restaurant";
+  return null;
+}
+
 export async function groundedLiveReply(input: {
   apiKey: string;
   message: string;
@@ -322,20 +338,30 @@ export async function groundedLiveReply(input: {
   } catch { /* clarification below */ }
   let intent = typeof choice.intent === "string" ? choice.intent : "clarify";
   if (isActionRequest(input.message) || actionFollowUp) intent = "action";
+  const requestedCategory = detectRequestedCategory(input.message);
+  const categoryCatalog = requestedCategory
+    ? input.catalog.filter((row) => row.category === requestedCategory)
+    : input.catalog;
   const ids = new Set(Array.isArray(choice.ids) ? choice.ids.slice(0, 4) : []);
-  const classifiedBusinesses = input.catalog.filter((row) => ids.has(row.id));
-  let found = currentMatches.length === 1
-    ? currentMatches
-    : intent === "action" && remembered.length === 1
-      ? remembered
+  const classifiedBusinesses = categoryCatalog.filter((row) => ids.has(row.id));
+  const currentCategoryMatches = requestedCategory
+    ? currentMatches.filter((row) => row.category === requestedCategory)
+    : currentMatches;
+  const rememberedCategoryMatches = requestedCategory
+    ? remembered.filter((row) => row.category === requestedCategory)
+    : remembered;
+  let found = currentCategoryMatches.length === 1
+    ? currentCategoryMatches
+    : intent === "action" && rememberedCategoryMatches.length === 1
+      ? rememberedCategoryMatches
       : classifiedBusinesses.length === 1
         ? classifiedBusinesses
-        : remembered.length === 1
-          ? remembered
+        : rememberedCategoryMatches.length === 1
+          ? rememberedCategoryMatches
           : classifiedBusinesses;
-  // With a single approved establishment in the live catalog, never bounce on "which business?".
-  if ((found.length !== 1 || !found[0]) && input.catalog.length === 1 && input.catalog[0]) {
-    found = [input.catalog[0]];
+  // Auto-select a single establishment only when it matches the requested category (never propose a restaurant for a hotel).
+  if ((found.length !== 1 || !found[0]) && intent === "action" && categoryCatalog.length === 1 && categoryCatalog[0]) {
+    found = [categoryCatalog[0]];
   }
   let action: ChannelActionPlan | null = null;
   let actionUsage: { input_tokens: number; output_tokens: number } | null = null;
@@ -349,7 +375,7 @@ export async function groundedLiveReply(input: {
   );
   if (input.loadKnowledge) {
     try {
-      const docs = await input.loadKnowledge(found[0]?.id, found[0]?.category);
+      const docs = await input.loadKnowledge(found[0]?.id, requestedCategory ?? found[0]?.category);
       const knowledge = docs
         .map((row) => {
           const title = typeof row["title"] === "string" ? row["title"] : "";
@@ -358,18 +384,30 @@ export async function groundedLiveReply(input: {
         })
         .filter(Boolean)
         .join("\n")
-        .slice(0, 2200);
-      if (knowledge) operatorInstructions = [operatorInstructions.trim(), "Connaissances publiées :", knowledge].filter(Boolean).join("\n");
+        .slice(0, 2600);
+      if (knowledge) {
+        operatorInstructions = [
+          "Base de connaissances publiée (prioritaire) :",
+          knowledge,
+          operatorInstructions.trim() ? `Complément opérateur :\n${operatorInstructions.trim()}` : "",
+        ].filter(Boolean).join("\n\n");
+      }
     } catch { /* knowledge optional */ }
   }
 
   let facts: string = policy.none;
-  if (intent === "discover") {
-    const geo = extractGeo([input.message, ...snippet.map((turn) => turn.body)].join("\n"), input.catalog);
+  if (requestedCategory && categoryCatalog.length === 0 && (intent === "discover" || intent === "action" || intent === "availability" || intent === "clarify")) {
+    const label = categoryNamesFr[requestedCategory] ?? requestedCategory;
+    found = [];
+    intent = "none";
+    facts = `Aucun ${label} actif et approuvé n'est enregistré dans NEXORA pour le moment. Ne propose pas un établissement d'une autre catégorie.`;
+  } else if (intent === "discover") {
+    const geo = extractGeo([input.message, ...snippet.map((turn) => turn.body)].join("\n"), categoryCatalog);
     if (!geo.city) {
-      facts = "Avec plaisir ! Dans quelle ville souhaitez-vous trouver un établissement ?";
+      const label = requestedCategory ? (categoryNamesFr[requestedCategory] ?? "établissement") : "établissement";
+      facts = `Avec plaisir ! Dans quelle ville souhaitez-vous trouver un ${label} ?`;
     } else {
-      let scoped = input.catalog.filter((row) => normalize(row.city) === normalize(geo.city!));
+      let scoped = categoryCatalog.filter((row) => normalize(row.city) === normalize(geo.city!));
       if (!geo.commune) {
         const communes = [...new Set(scoped.map((row) => row.commune).filter(Boolean))];
         if (communes.length > 1) {

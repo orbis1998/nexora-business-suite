@@ -2,8 +2,10 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { PageHeader, Panel, StatusPill, fieldClass } from "@/components/nexora/ui";
+import { WhatsAppPlayground, type PlaygroundBusiness, type PlaygroundMedia } from "@/components/nexora/whatsapp-playground";
 import { Button } from "@/components/ui/button";
 import { callRpc, fetchAdminBusinesses, fetchRpc, type AdminBusiness } from "@/lib/nexora/api";
+import { simulateWhatsAppReply } from "@/lib/nexora/assistant.functions";
 import { categoryLabels } from "@/lib/nexora/labels";
 import type { Category } from "@/lib/nexora/types";
 import { useSession } from "@/lib/supabase/session";
@@ -25,12 +27,44 @@ type Doc = {
 type Version = { version: number; title: string; body: string; created_at: string };
 
 function KnowledgePage() {
-  const { access } = useSession();
+  const { access, session } = useSession();
   const [rows, setRows] = useState<Doc[]>([]);
   const [businesses, setBusinesses] = useState<AdminBusiness[]>([]);
   const [versions, setVersions] = useState<Version[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Doc | null>(null);
+  const [testMessage, setTestMessage] = useState("Je cherche un hôtel à Kinshasa");
+  const [testing, setTesting] = useState(false);
+  const [simResult, setSimResult] = useState<{
+    text: string;
+    businesses: PlaygroundBusiness[];
+    media: PlaygroundMedia[];
+    formCategory: string | null;
+    formBusinessId: string | null;
+    error: string | null;
+  } | null>(null);
+
+  async function runPlayground(prompt = testMessage) {
+    if (!prompt.trim() || !session?.access_token) return;
+    setTesting(true);
+    try {
+      const res = await simulateWhatsAppReply({
+        data: { accessToken: session.access_token, message: prompt.trim() },
+      });
+      setSimResult({
+        text: res.text || res.error || "Aucune réponse.",
+        businesses: res.businesses ?? [],
+        media: res.media ?? [],
+        formCategory: res.formCategory ?? null,
+        formBusinessId: res.formBusinessId ?? null,
+        error: res.error ?? null,
+      });
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Test impossible");
+    } finally {
+      setTesting(false);
+    }
+  }
 
   async function reload() {
     setRows((await fetchRpc<Doc[] | null>("admin_list_knowledge", {})) ?? []);
@@ -62,7 +96,8 @@ function KnowledgePage() {
           className="grid gap-3"
           onSubmit={(event) => {
             event.preventDefault();
-            const form = new FormData(event.currentTarget);
+            const formEl = event.currentTarget;
+            const form = new FormData(formEl);
             const scope = String(form.get("scope") ?? "global");
             void callRpc("admin_save_knowledge", {
               p_id: editing?.id ?? null,
@@ -76,7 +111,7 @@ function KnowledgePage() {
             }).then(() => {
               toast.success("Connaissance publiée");
               setEditing(null);
-              event.currentTarget.reset();
+              formEl.reset();
               return reload();
             }).catch((caught: unknown) => toast.error(caught instanceof Error ? caught.message : "Échec"));
           }}
@@ -160,6 +195,64 @@ function KnowledgePage() {
           </ul>
         </Panel>
       ) : null}
+
+      <Panel>
+        <h2 className="mb-1 font-semibold">Playground WhatsApp en direct</h2>
+        <p className="mb-4 text-sm text-muted-foreground">
+          Testez en réel comment l’IA utilise vos connaissances publiées, filtre par catégorie et prépare les boutons, listes, médias et formulaires OpenWA.
+        </p>
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          {[
+            "Je cherche un hôtel à Kinshasa",
+            "Je cherche un restaurant à Kinshasa",
+            "Montre-moi les photos d'Exotic",
+            "Je veux réserver une table chez Exotic",
+          ].map((preset) => (
+            <Button
+              key={preset}
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setTestMessage(preset);
+                void runPlayground(preset);
+              }}
+            >
+              {preset}
+            </Button>
+          ))}
+        </div>
+        <form
+          className="mb-5 flex flex-wrap gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void runPlayground();
+          }}
+        >
+          <input
+            className={`${fieldClass} flex-1 min-w-[240px]`}
+            value={testMessage}
+            onChange={(event) => setTestMessage(event.target.value)}
+            placeholder="Posez une question comme un client WhatsApp…"
+          />
+          <Button type="submit" disabled={testing}>{testing ? "Test en cours…" : "Tester l’IA"}</Button>
+        </form>
+        <WhatsAppPlayground
+          text={simResult?.text ?? "Cliquez sur un exemple ci-dessus ou tapez un message client pour voir la réponse réelle de NEXORA et le payload OpenWA."}
+          businesses={simResult?.businesses ?? []}
+          media={simResult?.media ?? []}
+          formCategory={simResult?.formCategory ?? null}
+          defaultMode={
+            simResult?.media?.length
+              ? "carousel"
+              : simResult?.formBusinessId
+                ? "form"
+                : (simResult?.businesses?.length ?? 0) > 1
+                  ? "list"
+                  : "buttons"
+          }
+        />
+      </Panel>
     </div>
   );
 }

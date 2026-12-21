@@ -66,6 +66,17 @@ function AutomationsPage() {
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState("");
+  const [draftTrigger, setDraftTrigger] = useState(triggers[0]!);
+  const [draftMessage, setDraftMessage] = useState("Bonjour {{name}}, merci pour votre demande chez {{business}} (réf. {{reference}}).");
+
+  const previewMessage = draftMessage
+    .replaceAll("{{name}}", "Jean-Pierre")
+    .replaceAll("{{reference}}", "NEX-4821A")
+    .replaceAll("{{business}}", "Exotic")
+    .replaceAll("{{date}}", "24/12/2026")
+    .replaceAll("{{time}}", "19:30")
+    .replaceAll("{{guests}}", "4");
 
   async function reload() {
     const [a, w, d, r] = await Promise.all([
@@ -93,34 +104,105 @@ function AutomationsPage() {
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
 
       <Panel>
-        <h2 className="mb-3 font-semibold">Créer une automatisation</h2>
-        <form
-          className="grid gap-3 md:grid-cols-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const form = new FormData(event.currentTarget);
-            void callRpc("admin_save_automation", {
-              p_id: null,
-              p_name: String(form.get("name") ?? ""),
-              p_trigger: String(form.get("trigger") ?? ""),
-              p_actions: [{ type: "whatsapp_message" }],
-              p_message_template: String(form.get("message") ?? ""),
-              p_enabled: true,
-              p_conditions: {},
-            }).then(() => {
-              toast.success("Automatisation enregistrée");
-              event.currentTarget.reset();
-              return reload();
-            }).catch((caught: unknown) => toast.error(caught instanceof Error ? caught.message : "Échec"));
-          }}
-        >
-          <input name="name" required className={fieldClass} placeholder="Nom" />
-          <select name="trigger" className={fieldClass} defaultValue={triggers[0]}>
-            {triggers.map((item) => <option key={item} value={item}>{item}</option>)}
-          </select>
-          <textarea name="message" className={`${fieldClass} md:col-span-2`} rows={3} placeholder="Modèle de message WhatsApp (variables : {{name}}, {{reference}}, {{business}})" />
-          <Button type="submit" className="w-fit">Enregistrer</Button>
-        </form>
+        <h2 className="mb-2 font-semibold">Automatisations natives (déjà actives par défaut)</h2>
+        <p className="mb-3 text-sm text-muted-foreground">
+          Vous n’avez pas besoin de créer ces scénarios : NEXORA envoie déjà automatiquement un message WhatsApp au client lors de ces actions métier.
+        </p>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {[
+            ["Confirmation de réservation", "Automatique dès que l’établissement clique sur Confirmer"],
+            ["Refus / Annulation de réservation", "Automatique avec référence, date et établissement"],
+            ["Modification de réservation", "Automatique avec les nouveaux horaires/couverts"],
+            ["Confirmation & suivi de commande", "Automatique dès la validation ou mise à jour de statut"],
+          ].map(([title, desc]) => (
+            <div key={title} className="rounded-lg border border-border bg-muted/30 p-3 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium">{title}</span>
+                <StatusPill value="Active" />
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">{desc}</p>
+            </div>
+          ))}
+        </div>
+      </Panel>
+
+      <Panel>
+        <h2 className="mb-1 font-semibold">Créer une automatisation complémentaire (avec guide & aperçu)</h2>
+        <p className="mb-4 text-sm text-muted-foreground">
+          Ajoutez ici des messages supplémentaires (ex. accusé de réception personnalisé, message VIP, relance) en cliquant sur les variables disponibles.
+        </p>
+        <div className="grid gap-6 lg:grid-cols-2">
+          <form
+            className="grid gap-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void callRpc("admin_save_automation", {
+                p_id: null,
+                p_name: draftName,
+                p_trigger: draftTrigger,
+                p_actions: [{ type: "whatsapp_message" }],
+                p_message_template: draftMessage,
+                p_enabled: true,
+                p_conditions: {},
+              }).then(() => {
+                toast.success("Automatisation enregistrée");
+                setDraftName("");
+                return reload();
+              }).catch((caught: unknown) => toast.error(caught instanceof Error ? caught.message : "Échec"));
+            }}
+          >
+            <input
+              name="name"
+              required
+              className={fieldClass}
+              placeholder="Nom (ex. Accusé de réception VIP)"
+              value={draftName}
+              onChange={(event) => setDraftName(event.target.value)}
+            />
+            <select
+              name="trigger"
+              className={fieldClass}
+              value={draftTrigger}
+              onChange={(event) => setDraftTrigger(event.target.value)}
+            >
+              {triggers.map((item) => <option key={item} value={item}>{item}</option>)}
+            </select>
+            <div className="flex flex-wrap gap-1.5">
+              {["{{name}}", "{{reference}}", "{{business}}", "{{date}}", "{{time}}", "{{guests}}"].map((token) => (
+                <button
+                  key={token}
+                  type="button"
+                  className="rounded-md border border-border bg-muted px-2 py-0.5 text-xs hover:bg-secondary"
+                  onClick={() => setDraftMessage((prev) => `${prev}${prev.endsWith(" ") || !prev ? "" : " "}${token}`)}
+                >
+                  + {token}
+                </button>
+              ))}
+            </div>
+            <textarea
+              name="message"
+              className={fieldClass}
+              rows={4}
+              value={draftMessage}
+              onChange={(event) => setDraftMessage(event.target.value)}
+              placeholder="Modèle de message WhatsApp…"
+            />
+            <Button type="submit" className="w-fit">Enregistrer</Button>
+          </form>
+
+          <div className="space-y-3 rounded-xl border border-border bg-[#efeae2] p-4 dark:bg-zinc-900">
+            <p className="text-xs font-medium uppercase tracking-wide text-zinc-600 dark:text-zinc-400">
+              Aperçu WhatsApp en direct ({draftTrigger})
+            </p>
+            <div className="rounded-2xl rounded-tl-sm bg-white p-3.5 text-sm text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100">
+              <p className="whitespace-pre-wrap leading-relaxed">{previewMessage || "Saisissez un modèle à gauche…"}</p>
+              <p className="mt-1.5 text-right text-[10px] text-zinc-400">Envoi automatique ✓✓</p>
+            </div>
+            <p className="text-xs text-zinc-600 dark:text-zinc-400">
+              Exemple rendu avec : Jean-Pierre · Exotic · NEX-4821A · 24/12/2026 à 19:30 · 4 pers.
+            </p>
+          </div>
+        </div>
         <div className="mt-6 overflow-x-auto">
           <table className="w-full text-sm">
             <thead><tr>{["Nom", "Déclencheur", "Statut", "Créée"].map((h) => <th key={h} className="py-2 pr-3 text-left text-xs uppercase text-muted-foreground">{h}</th>)}</tr></thead>
@@ -161,7 +243,8 @@ function AutomationsPage() {
           className="grid gap-3 md:grid-cols-2"
           onSubmit={(event) => {
             event.preventDefault();
-            const form = new FormData(event.currentTarget);
+            const formEl = event.currentTarget;
+            const form = new FormData(formEl);
             void callRpc("admin_save_webhook", {
               p_id: null,
               p_name: String(form.get("name") ?? ""),
@@ -171,7 +254,7 @@ function AutomationsPage() {
               p_secret: String(form.get("secret") ?? "") || null,
             }).then(() => {
               toast.success("Webhook enregistré");
-              event.currentTarget.reset();
+              formEl.reset();
               return reload();
             }).catch((caught: unknown) => toast.error(caught instanceof Error ? caught.message : "Échec"));
           }}

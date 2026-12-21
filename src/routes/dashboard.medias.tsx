@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, ExternalLink, ImagePlus, LoaderCircle, Star, Trash2
 import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { EmptyState, PageHeader, Panel, fieldClass } from "@/components/nexora/ui";
+import { WhatsAppPlayground } from "@/components/nexora/whatsapp-playground";
 import { Button } from "@/components/ui/button";
 import {
   fetchBusinessMedia,
@@ -219,6 +220,22 @@ function MediaPage() {
             </Panel>
           </aside>
         </div>
+      ) : null}
+
+      {current ? (
+        <Panel className="mt-6">
+          <h2 className="mb-1 font-semibold">Aperçu WhatsApp (Playground)</h2>
+          <p className="mb-4 text-sm text-muted-foreground">
+            Visualisez exactement comment « {current.name} », vos photos/vidéos, boutons, liste et formulaire de réservation s’afficheront pour vos clients sur WhatsApp.
+          </p>
+          <WhatsAppPlayground
+            text={`Voici ${current.name}${current.commune || current.city ? ` (${current.commune || current.city})` : ""}. Souhaitez-vous voir les photos ou réserver ?`}
+            businesses={[{ id: current.id, name: current.name, city: current.city, commune: current.commune, category: current.category }]}
+            media={media.map((item) => ({ url: item.url, media_type: item.media_type, caption: item.alt_text || current.name }))}
+            formCategory={current.category}
+            defaultMode={media.length > 0 ? "carousel" : "buttons"}
+          />
+        </Panel>
       ) : null}
     </div>
   );
