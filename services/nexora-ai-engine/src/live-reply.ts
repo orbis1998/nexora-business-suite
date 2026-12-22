@@ -17,7 +17,6 @@ import {
   type UnifiedCatalogOffer,
 } from "../../../packages/nexora-protocol/src/journey.ts";
 import type { ChannelActionPlan } from "../../../packages/nexora-protocol/src/tools.ts";
-import { planChannelAction } from "./business-actions.ts";
 
 const rpcForCategory: Record<string, string> = {
   restaurant: "get_public_menu", hotel: "get_public_room_types",
@@ -568,8 +567,8 @@ export async function groundedLiveReply(input: {
   if ((found.length !== 1 || !found[0]) && intent === "action" && categoryCatalog.length === 1 && categoryCatalog[0]) {
     found = [categoryCatalog[0]];
   }
-  let action: ChannelActionPlan | null = null;
-  let actionUsage: { input_tokens: number; output_tokens: number } | null = null;
+  const action: ChannelActionPlan | null = null;
+  const actionUsage: { input_tokens: number; output_tokens: number } | null = null;
   let clarification: { business?: ApprovedEstablishment; missingFields: string[]; unavailable?: boolean; unavailableText?: string } | null = null;
   let operatorInstructions = input.instructions;
   if (isBriefGreeting(input.message) && !isActionRequest(input.message)) intent = "greeting";
@@ -786,34 +785,27 @@ export async function groundedLiveReply(input: {
         };
       }
 
-      // Restaurant table booking — open pre-filled personalized booking form directly (no repetitive questions)
+      // Restaurant table booking — Web App only (no chat Q&A / no channel action create)
       journey = transitionJourney(journey, { type: "FORM_OPENED" });
-      if (input.allowActions !== false) {
-        const tables = await input.loadDetails("get_public_restaurant_tables", business.id).catch(() => []);
-        const plan = await planChannelAction({
-          apiKey: input.apiKey,
-          message: input.message,
-          previous: input.previous,
-          snippet,
-          business,
-          offers: [],
-          tables,
-          staff: [],
-          guidance: activeBusinessGuidance,
-          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
-        });
-        action = plan.action;
-        actionUsage = plan.usage;
-        facts = plan.question ?? "";
-        if (!action) {
-          clarification = {
-            business,
-            missingFields: plan.missingFields.length ? plan.missingFields : ["intent"],
-          };
-        }
-      } else {
-        clarification = { business, missingFields: [] };
-      }
+      return {
+        configured: true,
+        text: formatForWhatsApp(
+          `Avec plaisir ! Ouvrez le catalogue de *${business.name}* pour choisir votre table, vos horaires et confirmer la réservation.`,
+        ),
+        model: classify.model,
+        error: null,
+        usage: classify.usage,
+        media,
+        formBusinessId: business.id,
+        formCategory: business.category,
+        selectedOfferId: null,
+        offerGroup: "menu",
+        prefilledData: journey.prefilled_data,
+        journey,
+        offers: [],
+        businesses: [{ id: business.id, name: business.name, city: business.city, commune: business.commune, category: business.category, cover_path: null }],
+        interactiveMode: "form",
+      };
     }
   } else if (intent === "details" && found.length === 1 && found[0]) {
     const row = found[0];

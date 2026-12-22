@@ -441,33 +441,17 @@ export async function attachLiveAssistant(
           p_last_message_id: id,
         }).catch(() => persistedJourneyId);
       }
-      if (reply?.action && !voiceNote) {
-        const action = reply.action;
-        const latestActionContext = await backend.context(conversation);
-        if (!canAnswer(latestActionContext)) { console.info(`openwa:text-paused-before-action ${assistantPauseReason(latestActionContext)}`); return; }
-        try {
-          const createdId = await executeAction(action, id, chat);
-          const reference = createdId.replace(/-/g, "").slice(0, 8).toUpperCase();
-          const isOrder = action.name === "create_food_order_channel";
-          reply = {
-            ...reply,
-            action: null,
-            text: isOrder
-              ? `Votre commande est enregistrée auprès de l’établissement. Référence NEX-${reference}. Le règlement n’est pas confirmé par ce message.`
-              : `Votre demande est enregistrée et transmise à l’établissement. Référence NEX-${reference}. Elle reste en attente de confirmation.`,
-          };
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : "";
-          reply = {
-            ...reply,
-            action: null,
-            text: reason === "slot-unavailable"
-              ? "Ce créneau n’est plus disponible. Indiquez un autre jour ou une autre heure et je vérifierai à nouveau."
-              : reason === "offer-unavailable"
-                ? "Cette offre n’est plus disponible dans la fiche de l’établissement. Choisissez une offre publiée et je reprendrai votre demande."
-                : "Je n’ai pas pu confirmer l’enregistrement de votre demande. Réessayez dans un instant ou contactez directement l’établissement.",
-          };
-        }
+      // Web App only: never create bookings/orders via chat RPC tools (they confuse the journey).
+      // Force the interactive form path whenever an establishment is known.
+      if (reply?.action) {
+        console.info(`openwa:channel-action-blocked name=${reply.action.name} — redirecting to Web App`);
+        reply = {
+          ...reply,
+          action: null,
+          interactive_mode: reply.form_business_id ? "form" : (reply.interactive_mode ?? "none"),
+          text: reply.text?.trim()
+            || "Ouvrez le catalogue NEXORA ci-dessous pour voir les offres et finaliser votre demande.",
+        };
       }
       if (!reply?.configured || !reply.text?.trim()) { console.warn("openwa:text-empty-reply"); return; }
       let outboundText = reply.text.replace(/\*\*([^*]+)\*\*/g, "*$1*").replace(/^#{1,6}\s+(.+)$/gm, "*$1*");

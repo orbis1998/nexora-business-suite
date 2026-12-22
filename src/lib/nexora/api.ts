@@ -339,17 +339,25 @@ export async function fetchRestaurant(businessId: string) {
   const supabase = client();
   const [tables, menu, reservations, orders] = await Promise.all([
     rows(supabase.from("restaurant_tables").select("id, name, capacity, zone, state").eq("business_id", businessId).order("name")),
-    rows(supabase.from("menu_items").select("id, name, category, description, image_path, gallery_paths, structured_attributes, offer_options, price_cents, available").eq("business_id", businessId).order("name")),
+    rows(supabase.from("menu_items").select("id, name, category, description, image_path, gallery_paths, structured_attributes, offer_options, price_cents, available").eq("business_id", businessId).order("name"))
+      .catch(() => rows(supabase.from("menu_items").select("id, name, category, description, image_path, price_cents, available").eq("business_id", businessId).order("name"))),
     rows(
       supabase
         .from("table_reservations")
         .select("id, customer_name, reserved_on, reserved_at, guests, status, customer_phone, customer_wa_id, notes, custom_answers, selected_options, computed_total_cents, restaurant_tables(name)")
         .eq("business_id", businessId)
         .order("reserved_on", { ascending: false }),
+    ).catch(() =>
+      rows(
+        supabase
+          .from("table_reservations")
+          .select("id, customer_name, reserved_on, reserved_at, guests, status, customer_phone, customer_wa_id, notes, custom_answers, restaurant_tables(name)")
+          .eq("business_id", businessId)
+          .order("reserved_on", { ascending: false }),
+      ),
     ),
     rows(supabase.from("food_orders").select("id, ref, customer_name, mode, total_cents, status, customer_phone, customer_wa_id, notes, custom_answers, selected_options, computed_total_cents").eq("business_id", businessId).order("created_at", { ascending: false }))
-      .catch(async () =>
-        // Hotfix path while computed_total_cents migration is rolling out
+      .catch(() =>
         rows(supabase.from("food_orders").select("id, ref, customer_name, mode, total_cents, status, customer_phone, customer_wa_id, notes, custom_answers").eq("business_id", businessId).order("created_at", { ascending: false })),
       ),
   ]);
@@ -359,14 +367,24 @@ export async function fetchRestaurant(businessId: string) {
 export async function fetchHotel(businessId: string) {
   const supabase = client();
   const [rooms, spaces, stays, spaceBookings, notes] = await Promise.all([
-    rows(supabase.from("room_types").select("id, name, subcategory, description, image_path, gallery_paths, structured_attributes, offer_options, nightly_cents, inventory, capacity, beds, amenities, conditions, published").eq("business_id", businessId).order("name")),
-    rows(supabase.from("hotel_spaces").select("id, name, space_type, description, image_path, gallery_paths, structured_attributes, offer_options, price_cents, price_unit, capacity, amenities, conditions, published").eq("business_id", businessId).order("name")).catch(() => []),
+    rows(supabase.from("room_types").select("id, name, subcategory, description, image_path, gallery_paths, structured_attributes, offer_options, nightly_cents, inventory, capacity, beds, amenities, conditions, published").eq("business_id", businessId).order("name"))
+      .catch(() => rows(supabase.from("room_types").select("id, name, description, image_path, nightly_cents, inventory, capacity, beds, amenities, conditions, published").eq("business_id", businessId).order("name"))),
+    rows(supabase.from("hotel_spaces").select("id, name, space_type, description, image_path, gallery_paths, structured_attributes, offer_options, price_cents, price_unit, capacity, amenities, conditions, published").eq("business_id", businessId).order("name"))
+      .catch(() => rows(supabase.from("hotel_spaces").select("id, name, space_type, description, image_path, price_cents, price_unit, capacity, amenities, conditions, published").eq("business_id", businessId).order("name")).catch(() => [])),
     rows(
       supabase
         .from("hotel_stays")
         .select("id, customer_name, arrival, departure, guests, status, selected_options, computed_total_cents, room_types(name)")
         .eq("business_id", businessId)
         .order("arrival", { ascending: false }),
+    ).catch(() =>
+      rows(
+        supabase
+          .from("hotel_stays")
+          .select("id, customer_name, arrival, departure, status, room_types(name)")
+          .eq("business_id", businessId)
+          .order("arrival", { ascending: false }),
+      ),
     ),
     rows(
       supabase
@@ -374,7 +392,15 @@ export async function fetchHotel(businessId: string) {
         .select("id, reference, customer_name, event_date, start_time, guests, status, selected_options, computed_total_cents, hotel_spaces(name)")
         .eq("business_id", businessId)
         .order("event_date", { ascending: false }),
-    ).catch(() => []),
+    ).catch(() =>
+      rows(
+        supabase
+          .from("space_bookings")
+          .select("id, reference, customer_name, event_date, start_time, guests, status, hotel_spaces(name)")
+          .eq("business_id", businessId)
+          .order("event_date", { ascending: false }),
+      ).catch(() => []),
+    ),
     rows(supabase.from("business_notes").select("id, kind, title, body").eq("business_id", businessId).eq("kind", "cancellation").order("created_at")),
   ]);
   return { rooms, spaces, stays, spaceBookings, notes };
