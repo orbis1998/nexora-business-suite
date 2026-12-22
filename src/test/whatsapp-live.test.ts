@@ -224,7 +224,7 @@ describe("central WhatsApp live integration", () => {
     expect(end).not.toHaveBeenCalled();
   });
 
-  it("keeps the establishment across booking follow-ups and records a complete reservation", async () => {
+  it("keeps the establishment across booking follow-ups and opens the Web App form (no chat channel action)", async () => {
     const loadDetails = vi.fn(async (rpc: string) => {
       if (rpc === "get_public_restaurant_tables") return [{ id: "table-1", name: "T1", capacity: 4 }];
       if (rpc === "get_public_menu") return [];
@@ -254,16 +254,11 @@ describe("central WhatsApp live integration", () => {
       ],
       catalog: [{ id: "approved", name: "Restaurant Test", category: "restaurant", tagline: "", city: "", commune: "", country: "" }],
     });
-    expect(answer.action).toMatchObject({
-      name: "create_table_reservation_channel",
-      business_id: "approved",
-      params: {
-        p_table_id: "table-1",
-        p_customer_name: "Amina",
-        p_guests: 4,
-        p_reserved_at: "19:00",
-      },
-    });
+    // Web App only: no duplicate chat booking action — the engine opens the form instead.
+    expect(answer.action).toBeFalsy();
+    expect(answer.interactiveMode).toBe("form");
+    expect(answer.formBusinessId).toBe("approved");
+    expect(answer.formCategory).toBe("restaurant");
     expect(loadDetails).toHaveBeenCalledWith("get_public_business_guidance", "approved");
   });
 
