@@ -755,17 +755,18 @@ export async function groundedLiveReply(input: {
           };
         }
 
-        // Phase 2 — Present offers as a visual carousel (client chooses first, THEN opens personalized form)
-        offerCards = buildOfferCards(unifiedOffers, business);
+        // Phase 2 — Open the NEXORA Web App catalog DIRECTLY (photos, options, pricing, booking).
+        // Do NOT trap the client in WhatsApp lists/carousels that never open the real booking UI.
+        journey = transitionJourney(journey, { type: "FORM_OPENED" });
         const intro = activeOfferGroup === "space"
-          ? `Avec plaisir ! Voici les espaces et salles disponibles chez *${business.name}*. Sélectionnez celui qui correspond à votre événement :`
+          ? `Avec plaisir ! Ouvrez le catalogue de *${business.name}* pour voir les espaces, photos et tarifs, puis finaliser votre réservation.`
           : business.category === "hotel"
-            ? `Avec plaisir ! Voici les chambres proposées par *${business.name}*. Choisissez celle qui vous convient pour ouvrir le formulaire de séjour :`
+            ? `Avec plaisir ! Ouvrez le catalogue de *${business.name}* pour voir les chambres en photos, choisir vos dates et options, puis confirmer.`
             : business.category === "beauty"
-              ? `Avec plaisir ! Voici les prestations proposées par *${business.name}*. Choisissez votre prestation pour prendre rendez-vous :`
+              ? `Avec plaisir ! Ouvrez le catalogue de *${business.name}* pour voir les prestations, choisir un créneau et confirmer.`
               : business.category === "apartment"
-                ? `Avec plaisir ! Voici les logements meublés disponibles chez *${business.name}*. Sélectionnez celui qui vous intéresse :`
-                : `Avec plaisir ! Voici les plats disponibles chez *${business.name}*. Choisissez vos articles ou ouvrez la commande interactive :`;
+                ? `Avec plaisir ! Ouvrez le catalogue de *${business.name}* pour voir les logements en photos, choisir vos dates et confirmer.`
+                : `Avec plaisir ! Ouvrez le menu de *${business.name}* pour voir les plats, personnaliser votre commande et confirmer.`;
         return {
           configured: true,
           text: formatForWhatsApp(intro),
@@ -779,9 +780,9 @@ export async function groundedLiveReply(input: {
           offerGroup: activeOfferGroup,
           prefilledData: journey.prefilled_data,
           journey,
-          offers: offerCards,
+          offers: [],
           businesses: [{ id: business.id, name: business.name, city: business.city, commune: business.commune, category: business.category, cover_path: null }],
-          interactiveMode: "offers_carousel",
+          interactiveMode: "form",
         };
       }
 
@@ -915,24 +916,28 @@ export async function groundedLiveReply(input: {
     } catch { /* cover optional */ }
     return { id, name, city, commune, category, cover_path: coverPath };
   }));
-  if (offerCards.length === 0 && !wantsMedia && businesses.length === 1 && businesses[0]) {
+  if (!wantsMedia && businesses.length === 1 && businesses[0]) {
     const solo = found[0];
     if (solo) {
-      const group = detectOfferGroupIntent(input.message, solo.category);
-      const unified = await fetchUnifiedOffers(solo, group);
-      offerCards = buildOfferCards(unified, solo);
-      activeOfferGroup = group;
-      if (offerCards.length > 0 && !formBusinessId) {
+      if (offerCards.length === 0) {
+        const group = detectOfferGroupIntent(input.message, solo.category);
+        const unified = await fetchUnifiedOffers(solo, group);
+        offerCards = buildOfferCards(unified, solo);
+        activeOfferGroup = group;
+      }
+      // Always prepare the Web App booking token for a single selected establishment
+      if (!formBusinessId) {
         formBusinessId = solo.id;
         formCategory = solo.category;
       }
     }
   }
+  // Prefer Web App form CTA whenever a business is ready — never trap users in dead-end lists
   const interactiveMode: "form" | "media_carousel" | "offers_carousel" | "details" | "discover" | "none" =
     wantsMedia
       ? "media_carousel"
-      : offerCards.length >= 1
-        ? "offers_carousel"
+      : formBusinessId
+        ? "form"
         : intent === "details"
           ? "details"
           : businesses.length > 0

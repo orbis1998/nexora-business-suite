@@ -216,7 +216,7 @@ describe("NEXORA V2 — Architecture, Hiérarchie & 10 Scénarios Obligatoires",
     expect(canMarkSucceeded("failed")).toBe(false);
   });
 
-  it("Scénario 1 — Réservation d'une chambre dans un hôtel (carrousel chambres -> sélection -> formulaire)", async () => {
+  it("Scénario 1 — Réservation d'une chambre dans un hôtel (CTA Web App directe)", async () => {
     const step1 = await groundedLiveReply({
       apiKey: "sk-test",
       message: "Bonjour, je veux réserver une chambre pour ce week-end au Grand Hôtel Fleuve",
@@ -229,16 +229,15 @@ describe("NEXORA V2 — Architecture, Hiérarchie & 10 Scénarios Obligatoires",
       fetchImpl: makeMockFetch("action", [HOTEL.id]),
     });
 
-    expect(step1.interactiveMode).toBe("offers_carousel");
+    expect(step1.interactiveMode).toBe("form");
+    expect(step1.formBusinessId).toBe(HOTEL.id);
     expect(step1.offerGroup).toBe("room");
-    expect(step1.offers?.length).toBe(2);
-    expect(step1.offers?.every((o) => o.offer_group === "room")).toBe(true);
-    expect(step1.offers?.[0]?.action_label).toBe("Choisir cette chambre");
-    expect(step1.journey?.state).toBe("OFFERS_PRESENTED");
+    expect(step1.journey?.state).toBe("FORM_IN_PROGRESS");
     expect(step1.prefilledData?.arrival).toBeTruthy();
+    expect(step1.text.toLowerCase()).toMatch(/catalogue|ouvrez/);
 
-    // Client clicks card button -> real state transition without repeating questions!
-    const pickedId = step1.offers![0]!.id;
+    // Deep-link into a specific room still opens the form with prefilled data preserved
+    const pickedId = OFFERS_BY_BIZ[HOTEL.id]![0]!.id;
     const step2 = await groundedLiveReply({
       apiKey: "sk-test",
       message: "Choisir cette chambre",
@@ -274,11 +273,9 @@ describe("NEXORA V2 — Architecture, Hiérarchie & 10 Scénarios Obligatoires",
       fetchImpl: makeMockFetch("action", [HOTEL.id]),
     });
 
-    expect(res.interactiveMode).toBe("offers_carousel");
+    expect(res.interactiveMode).toBe("form");
+    expect(res.formBusinessId).toBe(HOTEL.id);
     expect(res.offerGroup).toBe("space");
-    expect(res.offers?.length).toBe(1);
-    expect(res.offers?.[0]?.name).toBe("Salle de conférence Congo");
-    expect(res.offers?.[0]?.action_label).toBe("Réserver cet espace");
     expect(res.prefilledData?.guests).toBe(80);
   });
 
@@ -295,9 +292,8 @@ describe("NEXORA V2 — Architecture, Hiérarchie & 10 Scénarios Obligatoires",
       fetchImpl: makeMockFetch("action", [SALON.id]),
     });
 
-    expect(res.interactiveMode).toBe("offers_carousel");
-    expect(res.offers?.length).toBe(2);
-    expect(res.offers?.[0]?.action_label).toBe("Réserver cette prestation");
+    expect(res.interactiveMode).toBe("form");
+    expect(res.formBusinessId).toBe(SALON.id);
     expect(res.prefilledData?.time).toBe("15:00");
   });
 
@@ -314,8 +310,8 @@ describe("NEXORA V2 — Architecture, Hiérarchie & 10 Scénarios Obligatoires",
       fetchImpl: makeMockFetch("action", [APARTMENT.id]),
     });
 
-    expect(res.interactiveMode).toBe("offers_carousel");
-    expect(res.offers?.[0]?.action_label).toBe("Sélectionner ce logement");
+    expect(res.interactiveMode).toBe("form");
+    expect(res.formBusinessId).toBe(APARTMENT.id);
     expect(res.prefilledData?.guests).toBe(3);
   });
 
@@ -332,9 +328,8 @@ describe("NEXORA V2 — Architecture, Hiérarchie & 10 Scénarios Obligatoires",
       fetchImpl: makeMockFetch("action", [RESTAURANT.id]),
     });
 
-    expect(res.interactiveMode).toBe("offers_carousel");
-    expect(res.offers?.length).toBe(2);
-    expect(res.offers?.[0]?.action_label).toBe("Commander ce plat");
+    expect(res.interactiveMode).toBe("form");
+    expect(res.formBusinessId).toBe(RESTAURANT.id);
     expect(res.prefilledData?.mode).toBe("delivery");
   });
 
@@ -353,7 +348,7 @@ describe("NEXORA V2 — Architecture, Hiérarchie & 10 Scénarios Obligatoires",
     });
 
     expect(res.journey?.channel).toBe("voice_note");
-    expect(res.interactiveMode).toBe("offers_carousel");
+    expect(res.interactiveMode).toBe("form");
     expect(res.prefilledData?.guests).toBe(2);
     expect(res.prefilledData?.arrival).toBeTruthy();
     expect(res.prefilledData?.departure).toBeTruthy();

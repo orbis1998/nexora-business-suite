@@ -490,8 +490,14 @@ export async function attachLiveAssistant(
           });
           if (token && appUrl) {
             generatedFormUrl = `${appUrl}/r/${token}`;
+            console.info(`openwa:webapp-cta-ready url=${generatedFormUrl.slice(0, 80)}`);
           } else if (token && !appUrl) {
-            console.warn("openwa:form-url-missing-public-app-url");
+            console.error(
+              "openwa:PUBLIC_APP_URL-missing — le catalogue Web App ne peut pas s’ouvrir. " +
+              "Définissez PUBLIC_APP_URL=https://votre-domaine-nexora sur le service nexora-openwa (Railway).",
+            );
+          } else if (!token) {
+            console.warn("openwa:form-token-empty");
           }
         } catch (error) {
           console.warn(`openwa:form-token-failed ${safeStage(error)}`);
@@ -572,34 +578,9 @@ export async function attachLiveAssistant(
               outboundText = formBody;
               result = await client.sendText(chat, formBody.slice(0, 4000));
             }
-          } else if (interactiveMode === "offers_carousel" && offerItems.length >= 1) {
-            const fallbackCover = businesses[0]?.cover_path || "";
-            const signedOffers = (await Promise.all(offerItems.slice(0, 5).map(async (o) => {
-              const path = o.image_path || fallbackCover;
-              const imageUrl = path ? await signStoragePath(path) : null;
-              return { offer: o, imageUrl };
-            }))).filter((entry): entry is { offer: typeof offerItems[number]; imageUrl: string } =>
-              Boolean(entry.imageUrl && /^https:\/\/.+/i.test(entry.imageUrl)),
-            );
-            // 1. Native OpenWA 5.15.2 Carousel ONLY when >=2 valid HTTPS images exist & provider accepts it
-            if (signedOffers.length >= 2 && client.sendInteractive) {
-              const renderedCarousel = renderInteractive({
-                kind: "carousel",
-                conversationId: convKey,
-                body: outboundText.trim().slice(0, 1000),
-                cards: signedOffers.map(({ offer: o, imageUrl }) => ({
-                  body: `${o.name} — ${o.price_label}${o.description ? `\n${o.description}` : ""}`.slice(0, 200),
-                  imageUrl,
-                  ...(generatedFormUrl
-                    ? { urlChoices: [{ type: "url" as const, label: (o.action_label || "Voir l'offre").slice(0, 24), url: `${generatedFormUrl}?offer=${encodeURIComponent(o.id)}` }] }
-                    : { choices: [{ key: `offer_${o.id}`, label: (o.action_label || "Choisir").slice(0, 20) }] }),
-                })),
-              });
-              result = await trySendInteractive(renderedCarousel, "offers-carousel");
-              if (result) imagesSentInCarousel = true;
-            }
-            // 2. Clean native CTA button opening the NEXORA Web App Catalog (never fake a carousel with raw text!)
-            if (!result && generatedFormUrl && client.sendInteractive) {
+          } else if (interactiveMode === "offers_carousel") {
+            // Web App first — never trap the client in a WhatsApp list that promises a form and then stops.
+            if (generatedFormUrl && client.sendInteractive) {
               const webAppCta = renderInteractive({
                 kind: "buttons",
                 conversationId: convKey,
@@ -608,29 +589,46 @@ export async function attachLiveAssistant(
               });
               result = await trySendInteractive(webAppCta, "offers-webapp-cta");
             }
-            // 3. Fallback to OpenWA native interactive list ONLY when no Web App URL is configured
-            if (!result && !generatedFormUrl && client.sendInteractive) {
-              const renderedList = renderInteractive({
-                kind: "list",
-                conversationId: convKey,
-                body: outboundText.trim().slice(0, 1000),
-                buttonLabel: "Voir les offres",
-                rows: offerItems.slice(0, 6).map((o) => ({
-                  key: `offer_${o.id}`,
-                  title: o.name.slice(0, 24),
-                  description: `${o.price_label}${o.description ? ` · ${o.description}` : ""}`.slice(0, 72),
-                })),
-              });
-              result = await trySendInteractive(renderedList, "offers-list");
+            // Optional native carousel ONLY as enrichment when Web App CTA already succeeded and images exist
+            if (result && offerItems.length >= 2 && client.sendInteractive && generatedFormUrl) {
+              const fallbackCover = businesses[0]?.cover_path || "";
+              const signedOffers = (await Promise.all(offerItems.slice(0, 5).map(async (o) => {
+                const path = o.image_path || fallbackCover;
+                const imageUrl = path ? await signStoragePath(path) : null;
+                return { offer: o, imageUrl };
+              }))).filter((entry): entry is { offer: typeof offerItems[number]; imageUrl: string } =>
+                Boolean(entry.imageUrl && /^https:\/\/.+/i.test(entry.imageUrl)),
+              );
+              if (signedOffers.length >= 2) {
+                const renderedCarousel = renderInteractive({
+                  kind: "carousel",
+                  conversationId: convKey,
+                  body: "Aperçu rapide des offres (ouvrez aussi le catalogue pour réserver) :",
+                  cards: signedOffers.map(({ offer: o, imageUrl }) => ({
+                    body: `${o.name} — ${o.price_label}`.slice(0, 200),
+                    imageUrl,
+                    urlChoices: [{ type: "url" as const, label: (o.action_label || "Voir l'offre").slice(0, 24), url: `${generatedFormUrl}?offer=${encodeURIComponent(o.id)}` }],
+                  })),
+                });
+                const carouselOk = await trySendInteractive(renderedCarousel, "offers-carousel-enrichment");
+                if (carouselOk) imagesSentInCarousel = true;
+              }
             }
-            // 4. Final resilient fallback: clean direct Web App link (honest, never pretending to be a carousel)
             if (!result) {
               outboundText = generatedFormUrl
                 ? `${outboundText.trim()}\n\n👉 ${catalogCtaLabel} : ${generatedFormUrl}`
-                : `${outboundText.trim()}\n\n${offerItems.slice(0, 6).map((o) => `• *${o.name}* — ${o.price_label}`).join("\n")}`;
+                : `${outboundText.trim()}\n\n${offerItems.slice(0, 6).map((o) => `• *${o.name}* — ${o.price_label}`).join("\n")}\n\n⚠️ Catalogue web indisponible pour le moment. Réessayez ou contactez l’établissement.`;
             }
           } else if (!audioOut && interactiveMode === "media_carousel" && mediaItems.length > 0) {
-            if (businesses[0] && client.sendInteractive) {
+            if (generatedFormUrl && client.sendInteractive) {
+              const ctaDoc = renderInteractive({
+                kind: "buttons",
+                conversationId: convKey,
+                body: outboundText.slice(0, 1000),
+                urlChoices: [{ type: "url", label: "Réserver sur NEXORA", url: generatedFormUrl }],
+              });
+              result = await trySendInteractive(ctaDoc, "media-webapp-cta");
+            } else if (businesses[0] && client.sendInteractive) {
               const renderedBtn = renderInteractive({
                 kind: "buttons",
                 conversationId: convKey,
@@ -642,22 +640,37 @@ export async function attachLiveAssistant(
           } else if (!audioOut && interactiveMode !== "none" && businesses.length > 0 && client.sendInteractive) {
             if (businesses.length === 1 && businesses[0]) {
               const b = businesses[0];
-              const choices = interactiveMode === "details"
-                ? [
-                    { key: `bk${b.id.slice(0, 6)}`, label: "Réserver" },
-                    { key: `md${b.id.slice(0, 6)}`, label: "Voir les photos" },
-                  ]
-                : [
-                    { key: `bk${b.id.slice(0, 6)}`, label: "Réserver" },
-                    { key: `md${b.id.slice(0, 6)}`, label: "Voir les photos" },
-                  ];
-              const rendered = renderInteractive({
-                kind: "buttons",
-                conversationId: convKey,
-                body: outboundText.slice(0, 1000),
-                choices,
-              });
-              result = await trySendInteractive(rendered, "single-business-buttons");
+              // Prefer opening the Web App catalog immediately for a single establishment
+              if (generatedFormUrl) {
+                const ctaDoc = renderInteractive({
+                  kind: "buttons",
+                  conversationId: convKey,
+                  body: outboundText.slice(0, 1000),
+                  urlChoices: [{ type: "url", label: catalogCtaLabel, url: generatedFormUrl }],
+                });
+                result = await trySendInteractive(ctaDoc, "single-business-webapp-cta");
+              }
+              if (!result) {
+                const choices = interactiveMode === "details"
+                  ? [
+                      { key: `bk${b.id.slice(0, 6)}`, label: "Réserver" },
+                      { key: `md${b.id.slice(0, 6)}`, label: "Voir les photos" },
+                    ]
+                  : [
+                      { key: `bk${b.id.slice(0, 6)}`, label: "Réserver" },
+                      { key: `md${b.id.slice(0, 6)}`, label: "Voir les photos" },
+                    ];
+                const rendered = renderInteractive({
+                  kind: "buttons",
+                  conversationId: convKey,
+                  body: outboundText.slice(0, 1000),
+                  choices,
+                });
+                result = await trySendInteractive(rendered, "single-business-buttons");
+              }
+              if (!result && generatedFormUrl) {
+                outboundText = `${outboundText.trim()}\n\n👉 ${catalogCtaLabel} : ${generatedFormUrl}`;
+              }
             } else if (businesses.length > 1) {
               const signedCards = (await Promise.all(businesses.slice(0, 5).map(async (b) => {
                 const imageUrl = b.cover_path ? await signStoragePath(b.cover_path) : null;

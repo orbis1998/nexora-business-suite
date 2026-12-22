@@ -347,7 +347,11 @@ export async function fetchRestaurant(businessId: string) {
         .eq("business_id", businessId)
         .order("reserved_on", { ascending: false }),
     ),
-    rows(supabase.from("food_orders").select("id, ref, customer_name, mode, total_cents, status, customer_phone, customer_wa_id, notes, custom_answers, selected_options, computed_total_cents").eq("business_id", businessId).order("created_at", { ascending: false })),
+    rows(supabase.from("food_orders").select("id, ref, customer_name, mode, total_cents, status, customer_phone, customer_wa_id, notes, custom_answers, selected_options, computed_total_cents").eq("business_id", businessId).order("created_at", { ascending: false }))
+      .catch(async () =>
+        // Hotfix path while computed_total_cents migration is rolling out
+        rows(supabase.from("food_orders").select("id, ref, customer_name, mode, total_cents, status, customer_phone, customer_wa_id, notes, custom_answers").eq("business_id", businessId).order("created_at", { ascending: false })),
+      ),
   ]);
   return { tables, menu, reservations, orders };
 }

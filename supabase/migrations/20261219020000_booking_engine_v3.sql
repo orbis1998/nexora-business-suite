@@ -55,7 +55,8 @@ alter table public.table_reservations
   add column if not exists computed_total_cents integer not null default 0;
 
 alter table public.food_orders
-  add column if not exists selected_options jsonb not null default '[]'::jsonb;
+  add column if not exists selected_options jsonb not null default '[]'::jsonb,
+  add column if not exists computed_total_cents integer not null default 0;
 
 -- Server-side option total validator (never trusts client-submitted prices)
 create or replace function public.nexora_compute_options_cents(
@@ -456,7 +457,11 @@ begin
       v_total := v_total + ((v_menu_row.price_cents + v_opt_cents) * v_qty);
       v_norm_opts := v_norm_opts || coalesce(v_opt_calc -> 'items', '[]'::jsonb);
     end loop;
-    update public.food_orders set total_cents = v_total, selected_options = v_norm_opts where id = v_id;
+    update public.food_orders
+      set total_cents = v_total,
+          computed_total_cents = v_total,
+          selected_options = v_norm_opts
+    where id = v_id;
 
   elsif v_row.category = 'restaurant' then
     v_ref_type := 'table';
