@@ -19,9 +19,18 @@ type Incoming = {
   interactiveResponse?: { body?: string; id?: string } | undefined;
   nativeFlowResponseMessage?: { name?: string; paramsJson?: string } | undefined;
 };
+type InteractiveReplyEvent = {
+  type?: string;
+  messageId?: string;
+  chatId?: string;
+  senderId?: string;
+  id?: string;
+  label?: string;
+};
 type TextClient = {
   onMessage(cb: (message: Incoming) => void): unknown | Promise<unknown>;
   onAnyMessage?(cb: (message: Incoming) => void): unknown | Promise<unknown>;
+  onInteractiveResponse?(cb: (event: InteractiveReplyEvent) => void): unknown | Promise<unknown>;
   onEvent?(cb: (event: { type?: string }) => void): { active: boolean };
   sendText(chat: string, text: string): Promise<string | boolean>;
   decryptMedia?(message: Incoming): Promise<string | Uint8Array | Buffer>;
@@ -519,20 +528,50 @@ export async function attachLiveAssistant(
             }
           }
 
-          // For voice notes: send spoken reply first, then deliver the visual carousel / Web App link seamlessly!
+          const catalogCtaLabel = reply.offer_group === "space"
+            ? "Voir les espaces disponibles"
+            : reply.form_category === "hotel"
+              ? "Voir les chambres disponibles"
+              : reply.form_category === "apartment"
+                ? "Voir les logements disponibles"
+                : reply.form_category === "beauty"
+                  ? "Voir les prestations"
+                  : "Découvrir le menu";
+
+          // For voice notes: send spoken reply first, then deliver native Web App CTA button / link seamlessly!
           if (audioOut && client.sendPtt) {
             result = await client.sendPtt(chat, audioOut);
-            if (interactiveMode === "form" && generatedFormUrl) {
-              await client.sendText(chat, `👉 Ouvrir votre formulaire pré-rempli : ${generatedFormUrl}`).catch(() => undefined);
-            } else if (interactiveMode === "offers_carousel" && generatedFormUrl) {
-              await client.sendText(chat, `👉 Voir les offres en images et sélectionner votre choix : ${generatedFormUrl}`).catch(() => undefined);
+            if ((interactiveMode === "form" || interactiveMode === "offers_carousel") && generatedFormUrl) {
+              const ctaDoc = renderInteractive({
+                kind: "buttons",
+                conversationId: convKey,
+                body: interactiveMode === "form"
+                  ? "Votre formulaire pré-rempli est prêt :"
+                  : "Découvrez les offres disponibles en images :",
+                urlChoices: [{ type: "url", label: interactiveMode === "form" ? "Finaliser la réservation" : catalogCtaLabel, url: generatedFormUrl }],
+              });
+              const ctaSent = await trySendInteractive(ctaDoc, "voice-webapp-cta");
+              if (!ctaSent) {
+                await client.sendText(chat, `👉 ${interactiveMode === "form" ? "Ouvrir votre formulaire pré-rempli" : catalogCtaLabel} : ${generatedFormUrl}`).catch(() => undefined);
+              }
             }
           } else if (interactiveMode === "form") {
-            const formBody = generatedFormUrl
-              ? `${outboundText.trim()}\n\n👉 Ouvrir le formulaire interactif : ${generatedFormUrl}`
-              : outboundText.trim();
-            outboundText = formBody;
-            result = await client.sendText(chat, formBody.slice(0, 4000));
+            if (generatedFormUrl && client.sendInteractive) {
+              const ctaDoc = renderInteractive({
+                kind: "buttons",
+                conversationId: convKey,
+                body: outboundText.trim().slice(0, 1000),
+                urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
+              });
+              result = await trySendInteractive(ctaDoc, "form-url-cta");
+            }
+            if (!result) {
+              const formBody = generatedFormUrl
+                ? `${outboundText.trim()}\n\n👉 Ouvrir le formulaire interactif : ${generatedFormUrl}`
+                : outboundText.trim();
+              outboundText = formBody;
+              result = await client.sendText(chat, formBody.slice(0, 4000));
+            }
           } else if (interactiveMode === "offers_carousel" && offerItems.length >= 1) {
             const fallbackCover = businesses[0]?.cover_path || "";
             const signedOffers = (await Promise.all(offerItems.slice(0, 5).map(async (o) => {
@@ -542,28 +581,39 @@ export async function attachLiveAssistant(
             }))).filter((entry): entry is { offer: typeof offerItems[number]; imageUrl: string } =>
               Boolean(entry.imageUrl && /^https:\/\/.+/i.test(entry.imageUrl)),
             );
-            const carouselBody = generatedFormUrl
-              ? `${outboundText.trim()}\n\n👉 Ou parcourir le catalogue visuel complet : ${generatedFormUrl}`
-              : outboundText.trim();
+            // 1. Native OpenWA 5.15.2 Carousel ONLY when >=2 valid HTTPS images exist & provider accepts it
             if (signedOffers.length >= 2 && client.sendInteractive) {
               const renderedCarousel = renderInteractive({
                 kind: "carousel",
                 conversationId: convKey,
-                body: carouselBody.slice(0, 1000),
+                body: outboundText.trim().slice(0, 1000),
                 cards: signedOffers.map(({ offer: o, imageUrl }) => ({
                   body: `${o.name} — ${o.price_label}${o.description ? `\n${o.description}` : ""}`.slice(0, 200),
                   imageUrl,
-                  choices: [{ key: `offer_${o.id}`, label: (o.action_label || "Choisir").slice(0, 20) }],
+                  ...(generatedFormUrl
+                    ? { urlChoices: [{ type: "url" as const, label: (o.action_label || "Voir l'offre").slice(0, 24), url: `${generatedFormUrl}?offer=${encodeURIComponent(o.id)}` }] }
+                    : { choices: [{ key: `offer_${o.id}`, label: (o.action_label || "Choisir").slice(0, 20) }] }),
                 })),
               });
               result = await trySendInteractive(renderedCarousel, "offers-carousel");
               if (result) imagesSentInCarousel = true;
             }
-            if (!result && client.sendInteractive) {
+            // 2. Clean native CTA button opening the NEXORA Web App Catalog (never fake a carousel with raw text!)
+            if (!result && generatedFormUrl && client.sendInteractive) {
+              const webAppCta = renderInteractive({
+                kind: "buttons",
+                conversationId: convKey,
+                body: outboundText.trim().slice(0, 1000),
+                urlChoices: [{ type: "url", label: catalogCtaLabel, url: generatedFormUrl }],
+              });
+              result = await trySendInteractive(webAppCta, "offers-webapp-cta");
+            }
+            // 3. Fallback to OpenWA native interactive list ONLY when no Web App URL is configured
+            if (!result && !generatedFormUrl && client.sendInteractive) {
               const renderedList = renderInteractive({
                 kind: "list",
                 conversationId: convKey,
-                body: carouselBody.slice(0, 1000),
+                body: outboundText.trim().slice(0, 1000),
                 buttonLabel: "Voir les offres",
                 rows: offerItems.slice(0, 6).map((o) => ({
                   key: `offer_${o.id}`,
@@ -573,11 +623,11 @@ export async function attachLiveAssistant(
               });
               result = await trySendInteractive(renderedList, "offers-list");
             }
+            // 4. Final resilient fallback: clean direct Web App link (honest, never pretending to be a carousel)
             if (!result) {
-              const summaryLines = offerItems.slice(0, 6).map((o) => `• *${o.name}* — ${o.price_label}${o.description ? ` (${o.description})` : ""}`).join("\n");
               outboundText = generatedFormUrl
-                ? `${outboundText.trim()}\n\n${summaryLines}\n\n👉 Voir les photos, choisir votre offre et remplir le formulaire : ${generatedFormUrl}`
-                : `${outboundText.trim()}\n\n${summaryLines}`;
+                ? `${outboundText.trim()}\n\n👉 ${catalogCtaLabel} : ${generatedFormUrl}`
+                : `${outboundText.trim()}\n\n${offerItems.slice(0, 6).map((o) => `• *${o.name}* — ${o.price_label}`).join("\n")}`;
             }
           } else if (!audioOut && interactiveMode === "media_carousel" && mediaItems.length > 0) {
             if (businesses[0] && client.sendInteractive) {
@@ -709,6 +759,25 @@ export async function attachLiveAssistant(
     const anyResult = await Promise.resolve(client.onAnyMessage?.((incoming) => receive(incoming, "any")));
     anyHandle = anyResult && typeof anyResult === "object" ? anyResult as { active?: boolean } : undefined;
   } catch { console.warn("openwa:any-listener-unavailable"); }
+  try {
+    await Promise.resolve(client.onInteractiveResponse?.((event) => {
+      if (!event?.messageId || !event.chatId) return;
+      const interactivePayload: { id?: string; body?: string } = {};
+      if (event.id) interactivePayload.id = event.id;
+      if (event.label) interactivePayload.body = event.label;
+      receive({
+        id: event.messageId,
+        from: event.senderId || event.chatId,
+        chatId: event.chatId,
+        type: "interactive_response",
+        body: event.label || event.id || "",
+        ...(event.id ? { selectedButtonId: event.id } : {}),
+        ...(event.label ? { selectedDisplayText: event.label } : {}),
+        interactiveResponse: interactivePayload,
+      }, "message");
+    }));
+    console.info("openwa:interactive-response-listener-ready");
+  } catch { console.warn("openwa:interactive-response-listener-unavailable"); }
   const messageActive = messageHandle && typeof messageHandle === "object" && "active" in messageHandle
     ? messageHandle.active !== false : true;
   const anyActive = anyHandle?.active ?? false;

@@ -339,15 +339,15 @@ export async function fetchRestaurant(businessId: string) {
   const supabase = client();
   const [tables, menu, reservations, orders] = await Promise.all([
     rows(supabase.from("restaurant_tables").select("id, name, capacity, zone, state").eq("business_id", businessId).order("name")),
-    rows(supabase.from("menu_items").select("id, name, category, description, image_path, price_cents, available").eq("business_id", businessId).order("name")),
+    rows(supabase.from("menu_items").select("id, name, category, description, image_path, gallery_paths, structured_attributes, offer_options, price_cents, available").eq("business_id", businessId).order("name")),
     rows(
       supabase
         .from("table_reservations")
-        .select("id, customer_name, reserved_on, reserved_at, guests, status, customer_phone, customer_wa_id, notes, custom_answers, restaurant_tables(name)")
+        .select("id, customer_name, reserved_on, reserved_at, guests, status, customer_phone, customer_wa_id, notes, custom_answers, selected_options, computed_total_cents, restaurant_tables(name)")
         .eq("business_id", businessId)
         .order("reserved_on", { ascending: false }),
     ),
-    rows(supabase.from("food_orders").select("id, ref, customer_name, mode, total_cents, status, customer_phone, customer_wa_id, notes, custom_answers").eq("business_id", businessId).order("created_at", { ascending: false })),
+    rows(supabase.from("food_orders").select("id, ref, customer_name, mode, total_cents, status, customer_phone, customer_wa_id, notes, custom_answers, selected_options, computed_total_cents").eq("business_id", businessId).order("created_at", { ascending: false })),
   ]);
   return { tables, menu, reservations, orders };
 }
@@ -355,19 +355,19 @@ export async function fetchRestaurant(businessId: string) {
 export async function fetchHotel(businessId: string) {
   const supabase = client();
   const [rooms, spaces, stays, spaceBookings, notes] = await Promise.all([
-    rows(supabase.from("room_types").select("id, name, description, image_path, nightly_cents, inventory, capacity, beds, amenities, conditions, published").eq("business_id", businessId).order("name")),
-    rows(supabase.from("hotel_spaces").select("id, name, space_type, description, image_path, price_cents, price_unit, capacity, amenities, conditions, published").eq("business_id", businessId).order("name")).catch(() => []),
+    rows(supabase.from("room_types").select("id, name, subcategory, description, image_path, gallery_paths, structured_attributes, offer_options, nightly_cents, inventory, capacity, beds, amenities, conditions, published").eq("business_id", businessId).order("name")),
+    rows(supabase.from("hotel_spaces").select("id, name, space_type, description, image_path, gallery_paths, structured_attributes, offer_options, price_cents, price_unit, capacity, amenities, conditions, published").eq("business_id", businessId).order("name")).catch(() => []),
     rows(
       supabase
         .from("hotel_stays")
-        .select("id, customer_name, arrival, departure, status, room_types(name)")
+        .select("id, customer_name, arrival, departure, guests, status, selected_options, computed_total_cents, room_types(name)")
         .eq("business_id", businessId)
         .order("arrival", { ascending: false }),
     ),
     rows(
       supabase
         .from("space_bookings")
-        .select("id, reference, customer_name, event_date, start_time, guests, status, hotel_spaces(name)")
+        .select("id, reference, customer_name, event_date, start_time, guests, status, selected_options, computed_total_cents, hotel_spaces(name)")
         .eq("business_id", businessId)
         .order("event_date", { ascending: false }),
     ).catch(() => []),
@@ -382,14 +382,14 @@ export async function fetchApartments(businessId: string) {
     rows(
       supabase
         .from("listings")
-        .select("id, name, description, image_path, bedrooms, bathrooms, capacity, nightly_cents, weekly_cents, deposit_cents, amenities, conditions, published")
+        .select("id, name, property_type, description, image_path, gallery_paths, structured_attributes, offer_options, bedrooms, bathrooms, capacity, nightly_cents, weekly_cents, deposit_cents, amenities, conditions, published")
         .eq("business_id", businessId)
         .order("name"),
     ),
     rows(
       supabase
         .from("listing_stays")
-        .select("id, customer_name, arrival, departure, status, listings(name)")
+        .select("id, customer_name, arrival, departure, guests, status, selected_options, computed_total_cents, listings(name)")
         .eq("business_id", businessId)
         .order("arrival", { ascending: false }),
     ),
@@ -401,17 +401,65 @@ export async function fetchApartments(businessId: string) {
 export async function fetchBeauty(businessId: string) {
   const supabase = client();
   const [services, staff, appointments] = await Promise.all([
-    rows(supabase.from("beauty_services").select("id, name, category, description, image_path, duration_minutes, price_cents, max_price_cents, active").eq("business_id", businessId).order("name")),
+    rows(supabase.from("beauty_services").select("id, name, category, description, image_path, gallery_paths, structured_attributes, offer_options, duration_minutes, price_cents, max_price_cents, active").eq("business_id", businessId).order("name")),
     rows(supabase.from("staff_members").select("id, name, specialty, hours_text, active").eq("business_id", businessId).order("name")),
     rows(
       supabase
         .from("appointments")
-        .select("id, customer_name, starts_at, ends_at, status, beauty_services(name), staff_members(name)")
+        .select("id, customer_name, starts_at, ends_at, status, selected_options, computed_total_cents, beauty_services(name), staff_members(name)")
         .eq("business_id", businessId)
         .order("starts_at", { ascending: false }),
     ),
   ]);
   return { services, staff, appointments };
+}
+
+export async function signStoragePaths(paths: string[]): Promise<Record<string, string>> {
+  const unique = [...new Set(paths.map((p) => p.trim()).filter(Boolean))];
+  if (unique.length === 0) return {};
+  const result = await client().storage.from("business-media").createSignedUrls(unique, 3600);
+  if (result.error || !result.data) return {};
+  const map: Record<string, string> = {};
+  for (const item of result.data) {
+    if (item.path && item.signedUrl) map[item.path] = item.signedUrl;
+  }
+  return map;
+}
+
+export async function uploadOfferImageFile(businessId: string, file: File): Promise<{ path: string; signedUrl: string }> {
+  const contentType = resolveBusinessMediaType(file);
+  if (!contentType || !contentType.startsWith("image/")) {
+    throw new Error("Choisissez une image JPG, PNG, WebP ou AVIF.");
+  }
+  if (file.size > 15 * 1024 * 1024) throw new Error("L’image ne doit pas dépasser 15 Mo.");
+  const supabase = client();
+  const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+  if (sessionErr || !sessionData.session) throw new Error("Session expirée. Reconnectez-vous.");
+  const ext = file.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+  const path = `${businessId}/offers/${crypto.randomUUID()}.${ext === "jpeg" ? "jpg" : ext}`;
+  const uploaded = await supabase.storage.from("business-media").upload(path, file, {
+    contentType,
+    cacheControl: "3600",
+    upsert: false,
+  });
+  if (uploaded.error) throw new Error(businessMediaUploadError(uploaded.error.message));
+  const signed = await supabase.storage.from("business-media").createSignedUrl(path, 3600);
+  return { path, signedUrl: signed.data?.signedUrl ?? "" };
+}
+
+export type CleanTestSessionResult = {
+  token: string;
+  business_id: string;
+  category: string;
+  purged_journeys: number;
+  expires_at: string;
+};
+
+export async function createCleanTestSession(businessId: string, resetCustomerWaId?: string) {
+  return fetchRpc<CleanTestSessionResult>("member_create_clean_test_session", {
+    p_business_id: businessId,
+    p_reset_customer_wa_id: resetCustomerWaId?.trim() || null,
+  });
 }
 
 export async function insertRow(table: string, values: Record<string, unknown>) {

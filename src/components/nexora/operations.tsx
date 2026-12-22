@@ -1,12 +1,14 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { ExternalLink, FlaskConical, Plus, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { FormBuilderPanel } from "@/components/nexora/form-builder";
 import { FormCustomizationPanel } from "@/components/nexora/form-config-panel";
+import { OfferBuilderModal, type EditableOfferRow, type OfferBuilderKind } from "@/components/nexora/offer-builder";
 import { Panel, StatusPill, fieldClass } from "@/components/nexora/ui";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   callRpc,
+  createCleanTestSession,
   fetchApartments,
   fetchBeauty,
   fetchHotel,
@@ -133,157 +135,122 @@ const orderFlow: Record<string, string[]> = {
 
 type OfferTable = "menu_items" | "room_types" | "hotel_spaces" | "listings" | "beauty_services";
 
+const TABLE_TO_BUILDER_KIND: Record<OfferTable, OfferBuilderKind> = {
+  room_types: "room",
+  hotel_spaces: "space",
+  listings: "apartment",
+  menu_items: "menu_item",
+  beauty_services: "beauty_service",
+};
+
 function EditOfferDialog({
   businessId,
   table,
   row,
+  creating,
   onClose,
   reload,
 }: {
   businessId: string;
   table: OfferTable;
   row: RecordRow | null;
+  creating?: boolean;
   onClose: () => void;
   reload: () => Promise<void>;
 }) {
-  const [saving, setSaving] = useState(false);
+  return (
+    <OfferBuilderModal
+      open={Boolean(row) || Boolean(creating)}
+      onClose={onClose}
+      onSaved={() => {
+        toast.success(row ? "Offre mise à jour" : "Offre publiée dans le catalogue");
+        void reload();
+      }}
+      businessId={businessId}
+      businessName="Votre établissement"
+      kind={TABLE_TO_BUILDER_KIND[table]}
+      initial={(row ?? null) as EditableOfferRow | null}
+    />
+  );
+}
 
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!row) return;
-    const form = new FormData(event.currentTarget);
-    setSaving(true);
+function CleanTestSessionBanner({ businessId }: { businessId: string }) {
+  const [waReset, setWaReset] = useState("");
+  const [launching, setLaunching] = useState(false);
+  const [lastUrl, setLastUrl] = useState<string | null>(null);
+
+  async function launchSession() {
+    setLaunching(true);
     try {
-      const uploadedPath = await uploadOfferImage(businessId, table, form.get("photo"));
-      const patch: Record<string, unknown> = {
-        name: valueOf(form, "name"),
-        description: valueOf(form, "description"),
-      };
-      if (uploadedPath) patch["image_path"] = uploadedPath;
-      if (table === "menu_items") {
-        patch["category"] = valueOf(form, "category");
-        patch["price_cents"] = dollarsToCents(valueOf(form, "price"));
-      } else if (table === "room_types") {
-        patch["nightly_cents"] = dollarsToCents(valueOf(form, "price"));
-        patch["inventory"] = Number(valueOf(form, "inventory"));
-        patch["capacity"] = Number(valueOf(form, "capacity") || "2");
-        patch["beds"] = valueOf(form, "beds");
-        patch["conditions"] = valueOf(form, "conditions");
-      } else if (table === "hotel_spaces") {
-        patch["space_type"] = valueOf(form, "space_type") || "conference";
-        patch["price_cents"] = dollarsToCents(valueOf(form, "price"));
-        patch["capacity"] = Number(valueOf(form, "capacity") || "20");
-        patch["conditions"] = valueOf(form, "conditions");
-      } else if (table === "listings") {
-        patch["bedrooms"] = Number(valueOf(form, "bedrooms") || "1");
-        patch["capacity"] = Number(valueOf(form, "capacity"));
-        patch["nightly_cents"] = dollarsToCents(valueOf(form, "nightly"));
-        patch["weekly_cents"] = dollarsToCents(valueOf(form, "weekly") || "0");
-        patch["deposit_cents"] = dollarsToCents(valueOf(form, "deposit") || "0");
-      } else if (table === "beauty_services") {
-        patch["category"] = valueOf(form, "category");
-        patch["duration_minutes"] = Number(valueOf(form, "duration"));
-        patch["price_cents"] = dollarsToCents(valueOf(form, "price"));
-      }
-      await updateRow(table, row.id, patch);
-      toast.success("Modifications enregistrées");
-      await reload();
-      onClose();
+      const res = await createCleanTestSession(businessId, waReset || undefined);
+      const url = `${window.location.origin}/r/${res.token}`;
+      setLastUrl(url);
+      toast.success(
+        res.purged_journeys > 0
+          ? `Session vierge prête (${res.purged_journeys} état(s) de session réinitialisé(s), données métier intactes).`
+          : "Session de test vierge générée (données métier intactes).",
+      );
+      window.open(url, "_blank", "noopener,noreferrer");
     } catch (caught) {
-      toast.error(caught instanceof Error ? caught.message : "Modification impossible");
+      toast.error(caught instanceof Error ? caught.message : "Impossible de créer la session de test");
     } finally {
-      setSaving(false);
+      setLaunching(false);
     }
   }
 
   return (
-    <Dialog open={Boolean(row)} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-w-lg">
-        {row ? (
-          <form key={row.id} className="grid gap-3" onSubmit={(event) => void onSubmit(event)}>
-            <DialogHeader>
-              <DialogTitle>Modifier « {text(row, "name")} »</DialogTitle>
-            </DialogHeader>
-            <Field label="Nom"><input name="name" required defaultValue={text(row, "name")} className={fieldClass} /></Field>
-            {table === "menu_items" || table === "beauty_services" ? (
-              <Field label="Catégorie"><input name="category" defaultValue={text(row, "category")} className={fieldClass} /></Field>
-            ) : null}
-            {table === "menu_items" || table === "room_types" || table === "hotel_spaces" || table === "beauty_services" ? (
-              <Field label={table === "room_types" ? "Tarif / nuit USD" : table === "hotel_spaces" ? "Tarif / jour USD" : "Prix USD"}>
-                <input
-                  name="price"
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  required
-                  defaultValue={(cents(row, table === "room_types" ? "nightly_cents" : "price_cents") / 100).toFixed(2)}
-                  className={fieldClass}
-                />
-              </Field>
-            ) : null}
-            {table === "room_types" ? (
-              <div className="grid gap-3 sm:grid-cols-3">
-                <Field label="Inventaire"><input name="inventory" type="number" min="1" required defaultValue={text(row, "inventory")} className={fieldClass} /></Field>
-                <Field label="Capacité (pers.)"><input name="capacity" type="number" min="1" defaultValue={text(row, "capacity") || "2"} className={fieldClass} /></Field>
-                <Field label="Lits"><input name="beds" defaultValue={text(row, "beds")} placeholder="1 lit King" className={fieldClass} /></Field>
-                <div className="sm:col-span-3">
-                  <Field label="Conditions particulières"><input name="conditions" defaultValue={text(row, "conditions")} className={fieldClass} /></Field>
-                </div>
-              </div>
-            ) : null}
-            {table === "hotel_spaces" ? (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Type d'espace">
-                  <select name="space_type" defaultValue={text(row, "space_type") || "conference"} className={fieldClass}>
-                    <option value="conference">Salle de conférence</option>
-                    <option value="reception">Salle de réception</option>
-                    <option value="event">Espace événementiel</option>
-                    <option value="restaurant">Restaurant / Salon privé</option>
-                    <option value="pool">Piscine / Espace privatif</option>
-                  </select>
-                </Field>
-                <Field label="Capacité (pers.)"><input name="capacity" type="number" min="1" defaultValue={text(row, "capacity") || "20"} className={fieldClass} /></Field>
-                <div className="sm:col-span-2">
-                  <Field label="Conditions particulières"><input name="conditions" defaultValue={text(row, "conditions")} className={fieldClass} /></Field>
-                </div>
-              </div>
-            ) : null}
-            {table === "beauty_services" ? (
-              <Field label="Durée (min)"><input name="duration" type="number" min="1" required defaultValue={text(row, "duration_minutes")} className={fieldClass} /></Field>
-            ) : null}
-            {table === "listings" ? (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Chambres"><input name="bedrooms" type="number" min="0" defaultValue={text(row, "bedrooms") || "1"} className={fieldClass} /></Field>
-                <Field label="Capacité"><input name="capacity" type="number" min="1" required defaultValue={text(row, "capacity")} className={fieldClass} /></Field>
-                <Field label="Nuit USD"><input name="nightly" type="number" min="0" step="0.01" required defaultValue={(cents(row, "nightly_cents") / 100).toFixed(2)} className={fieldClass} /></Field>
-                <Field label="Semaine USD"><input name="weekly" type="number" min="0" step="0.01" defaultValue={(cents(row, "weekly_cents") / 100).toFixed(2)} className={fieldClass} /></Field>
-                <Field label="Caution USD"><input name="deposit" type="number" min="0" step="0.01" defaultValue={(cents(row, "deposit_cents") / 100).toFixed(2)} className={fieldClass} /></Field>
-              </div>
-            ) : null}
-            <Field label="Description / Détails"><textarea name="description" rows={2} defaultValue={text(row, "description")} className={fieldClass} /></Field>
-            <Field label={text(row, "image_path") ? "Remplacer la photo (optionnel)" : "Ajouter une photo (optionnel)"}>
-              <input name="photo" type="file" accept="image/*" className={fieldClass} />
-            </Field>
-            <div className="mt-2 flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={onClose}>Annuler</Button>
-              <Button type="submit" disabled={saving}>{saving ? "Enregistrement…" : "Enregistrer"}</Button>
-            </div>
-          </form>
-        ) : null}
-      </DialogContent>
-    </Dialog>
+    <div className="rounded-2xl border border-[#0B6B52]/20 bg-gradient-to-r from-[#0E1B16] to-[#123026] p-5 text-white shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="max-w-xl space-y-1">
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-400/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+            <FlaskConical className="h-3.5 w-3.5" /> Environnement de test isolé
+          </div>
+          <h3 className="text-base font-bold">Prévisualiser la Web App Booking Engine (session vierge)</h3>
+          <p className="text-xs text-white/75">
+            Démarre un parcours client neuf sur votre catalogue réel (photos, équipements, options, calcul automatique) et réinitialise les anciens états conversationnels sans jamais supprimer vos offres ni réservations.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            value={waReset}
+            onChange={(e) => setWaReset(e.target.value)}
+            placeholder="N° WhatsApp à réinitialiser (optionnel)"
+            className="rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs text-white placeholder:text-white/50 outline-none focus:border-emerald-300"
+          />
+          <button
+            type="button"
+            disabled={launching}
+            onClick={() => void launchSession()}
+            className="inline-flex items-center gap-2 rounded-xl bg-[#0D7A5F] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#0B6B52] disabled:opacity-50"
+          >
+            <Sparkles className="h-4 w-4" />
+            {launching ? "Préparation..." : "Ouvrir une session vierge"}
+            <ExternalLink className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+      {lastUrl ? (
+        <div className="mt-3 flex items-center gap-2 text-xs text-emerald-200">
+          <span>Dernier lien généré :</span>
+          <a href={lastUrl} target="_blank" rel="noreferrer" className="underline font-mono truncate max-w-md">
+            {lastUrl}
+          </a>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
 export function BusinessWorkspace({ businessId, category, timezone }: { businessId: string; category: Category; timezone: string }) {
   return (
     <div className="grid gap-6">
-      <FormBuilderPanel businessId={businessId} category={category} />
-      <FormCustomizationPanel businessId={businessId} category={category} />
+      <CleanTestSessionBanner businessId={businessId} />
       {category === "restaurant" ? <RestaurantWorkspace businessId={businessId} /> : null}
       {category === "hotel" ? <HotelWorkspace businessId={businessId} /> : null}
       {category === "apartment" ? <ApartmentWorkspace businessId={businessId} /> : null}
       {category === "beauty" ? <BeautyWorkspace businessId={businessId} timezone={timezone} /> : null}
+      <FormBuilderPanel businessId={businessId} category={category} />
+      <FormCustomizationPanel businessId={businessId} category={category} />
     </div>
   );
 }
@@ -294,6 +261,7 @@ function RestaurantWorkspace({ businessId }: { businessId: string }) {
   const [reservations, setReservations] = useState<RecordRow[]>([]);
   const [orders, setOrders] = useState<RecordRow[]>([]);
   const [editingMenu, setEditingMenu] = useState<RecordRow | null>(null);
+  const [creatingMenu, setCreatingMenu] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function reload() {
@@ -336,8 +304,15 @@ function RestaurantWorkspace({ businessId }: { businessId: string }) {
         </form>
       </Panel>
       <Panel>
-        <h2 className="font-semibold">Menu & Plats (avec photos pour le carrousel)</h2>
-        <p className="mb-3 text-sm text-muted-foreground">Ajoutez vos plats, leurs prix, descriptions et photos. Les commandes clients utilisent uniquement ces tarifs.</p>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">Menu & Plats (galerie, variantes, accompagnements & suppléments)</h2>
+            <p className="text-sm text-muted-foreground">Créez vos plats avec photos, tailles, accompagnements et suppléments dans le Studio Visuel.</p>
+          </div>
+          <Button type="button" onClick={() => setCreatingMenu(true)} className="bg-[#0B6B52] hover:bg-[#095944] text-white">
+            <Plus className="mr-1.5 h-4 w-4" /> Nouveau plat (Studio Visuel)
+          </Button>
+        </div>
         <Table
           headers={["Plat & détail", "Catégorie", "Prix", "Photo", "Disponible", ""]}
           rows={menu.map((row) => [
@@ -366,7 +341,7 @@ function RestaurantWorkspace({ businessId }: { businessId: string }) {
           <Field label="Photo du plat (pour carrousel)"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
           <Button type="submit" className="self-end">Ajouter au menu</Button>
         </form>
-        <EditOfferDialog businessId={businessId} table="menu_items" row={editingMenu} onClose={() => setEditingMenu(null)} reload={reload} />
+        <EditOfferDialog businessId={businessId} table="menu_items" row={editingMenu} creating={creatingMenu} onClose={() => { setEditingMenu(null); setCreatingMenu(false); }} reload={reload} />
       </Panel>
       <Panel>
         <h2 className="font-semibold">Réservations</h2>
@@ -454,7 +429,9 @@ function HotelWorkspace({ businessId }: { businessId: string }) {
   const [spaceBookings, setSpaceBookings] = useState<RecordRow[]>([]);
   const [notes, setNotes] = useState<RecordRow[]>([]);
   const [editingRoom, setEditingRoom] = useState<RecordRow | null>(null);
+  const [creatingRoom, setCreatingRoom] = useState(false);
   const [editingSpace, setEditingSpace] = useState<RecordRow | null>(null);
+  const [creatingSpace, setCreatingSpace] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function reload() {
@@ -478,8 +455,15 @@ function HotelWorkspace({ businessId }: { businessId: string }) {
     <div className="grid gap-6">
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       <Panel>
-        <h2 className="font-semibold">Catégorie 1 — Chambres (avec photos pour le carrousel)</h2>
-        <p className="mb-3 text-sm text-muted-foreground">Standard, Supérieure, Deluxe, Suite… Présentées séparément des espaces événementiels.</p>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">Catégorie 1 — Chambres & Suites</h2>
+            <p className="text-sm text-muted-foreground">Standard, Supérieure, Deluxe, Suite… Galerie multi-photos, équipements avec icônes et options payantes.</p>
+          </div>
+          <Button type="button" onClick={() => setCreatingRoom(true)} className="bg-[#0B6B52] hover:bg-[#095944] text-white">
+            <Plus className="mr-1.5 h-4 w-4" /> Nouvelle chambre (Studio Visuel)
+          </Button>
+        </div>
         <Table
           headers={["Chambre & détail", "Tarif / nuit", "Capacité / Inventaire", "Photo", "Actions"]}
           rows={rooms.map((row) => [
@@ -511,12 +495,19 @@ function HotelWorkspace({ businessId }: { businessId: string }) {
           <Field label="Photo de la chambre"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
           <Button type="submit" className="self-end">Ajouter la chambre</Button>
         </form>
-        <EditOfferDialog businessId={businessId} table="room_types" row={editingRoom} onClose={() => setEditingRoom(null)} reload={reload} />
+        <EditOfferDialog businessId={businessId} table="room_types" row={editingRoom} creating={creatingRoom} onClose={() => { setEditingRoom(null); setCreatingRoom(false); }} reload={reload} />
       </Panel>
 
       <Panel>
-        <h2 className="font-semibold">Catégorie 2 — Espaces & services réservables (Salles, Conférences, Événements)</h2>
-        <p className="mb-3 text-sm text-muted-foreground">Salle de conférence, salle de réception, espace événementiel, piscine privative… Distincts des chambres dans le carrousel NEXORA.</p>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">Catégorie 2 — Espaces & Salles (Conférences, Réceptions, Piscine)</h2>
+            <p className="text-sm text-muted-foreground">Distincts des chambres dans le catalogue NEXORA.</p>
+          </div>
+          <Button type="button" onClick={() => setCreatingSpace(true)} className="bg-[#0B6B52] hover:bg-[#095944] text-white">
+            <Plus className="mr-1.5 h-4 w-4" /> Nouvel espace (Studio Visuel)
+          </Button>
+        </div>
         <Table
           headers={["Espace & détail", "Type", "Tarif", "Capacité", "Photo", "Actions"]}
           rows={spaces.map((row) => [
@@ -554,7 +545,7 @@ function HotelWorkspace({ businessId }: { businessId: string }) {
           <Field label="Photo de l'espace"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
           <Button type="submit" className="self-end">Ajouter l’espace</Button>
         </form>
-        <EditOfferDialog businessId={businessId} table="hotel_spaces" row={editingSpace} onClose={() => setEditingSpace(null)} reload={reload} />
+        <EditOfferDialog businessId={businessId} table="hotel_spaces" row={editingSpace} creating={creatingSpace} onClose={() => { setEditingSpace(null); setCreatingSpace(false); }} reload={reload} />
       </Panel>
 
       {spaceBookings.length > 0 ? (
@@ -594,6 +585,7 @@ function ApartmentWorkspace({ businessId }: { businessId: string }) {
   const [stays, setStays] = useState<RecordRow[]>([]);
   const [notes, setNotes] = useState<RecordRow[]>([]);
   const [editingListing, setEditingListing] = useState<RecordRow | null>(null);
+  const [creatingListing, setCreatingListing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function reload() {
     try {
@@ -613,7 +605,15 @@ function ApartmentWorkspace({ businessId }: { businessId: string }) {
     <div className="grid gap-6">
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       <Panel>
-        <h2 className="font-semibold">Logements (avec photos pour le carrousel)</h2>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">Logements (Studios, Appartements, Villas)</h2>
+            <p className="text-sm text-muted-foreground">Pièces, chambres, salles de bain, cuisine, climatisation, piscine, galerie et options.</p>
+          </div>
+          <Button type="button" onClick={() => setCreatingListing(true)} className="bg-[#0B6B52] hover:bg-[#095944] text-white">
+            <Plus className="mr-1.5 h-4 w-4" /> Nouveau logement (Studio Visuel)
+          </Button>
+        </div>
         <Table
           headers={["Logement & détail", "Capacité", "Nuit", "Semaine", "Caution", "Photo", "Publié"]}
           rows={listings.map((row) => [
@@ -646,7 +646,7 @@ function ApartmentWorkspace({ businessId }: { businessId: string }) {
           <Field label="Photo du logement"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
           <Button type="submit" className="self-end">Ajouter le logement</Button>
         </form>
-        <EditOfferDialog businessId={businessId} table="listings" row={editingListing} onClose={() => setEditingListing(null)} reload={reload} />
+        <EditOfferDialog businessId={businessId} table="listings" row={editingListing} creating={creatingListing} onClose={() => { setEditingListing(null); setCreatingListing(false); }} reload={reload} />
       </Panel>
       <StayPanel
         title="Réservations"
@@ -668,6 +668,7 @@ function BeautyWorkspace({ businessId, timezone }: { businessId: string; timezon
   const [staff, setStaff] = useState<RecordRow[]>([]);
   const [appointments, setAppointments] = useState<RecordRow[]>([]);
   const [editingService, setEditingService] = useState<RecordRow | null>(null);
+  const [creatingService, setCreatingService] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function reload() {
     try {
@@ -688,7 +689,15 @@ function BeautyWorkspace({ businessId, timezone }: { businessId: string; timezon
     <div className="grid gap-6">
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       <Panel>
-        <h2 className="font-semibold">Prestations (avec photos pour le carrousel)</h2>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">Prestations & Soins</h2>
+            <p className="text-sm text-muted-foreground">Durée, tarif, photos, soins complémentaires et choix du spécialiste.</p>
+          </div>
+          <Button type="button" onClick={() => setCreatingService(true)} className="bg-[#0B6B52] hover:bg-[#095944] text-white">
+            <Plus className="mr-1.5 h-4 w-4" /> Nouvelle prestation (Studio Visuel)
+          </Button>
+        </div>
         <Table
           headers={["Prestation & détail", "Durée", "Prix", "Photo", "Active", ""]}
           rows={services.map((row) => [
@@ -718,7 +727,7 @@ function BeautyWorkspace({ businessId, timezone }: { businessId: string; timezon
           <Field label="Photo de la prestation"><input name="photo" type="file" accept="image/*" className={fieldClass} /></Field>
           <Button type="submit" className="w-fit">Ajouter la prestation</Button>
         </form>
-        <EditOfferDialog businessId={businessId} table="beauty_services" row={editingService} onClose={() => setEditingService(null)} reload={reload} />
+        <EditOfferDialog businessId={businessId} table="beauty_services" row={editingService} creating={creatingService} onClose={() => { setEditingService(null); setCreatingService(false); }} reload={reload} />
       </Panel>
       <Panel>
         <h2 className="font-semibold">Équipe</h2>

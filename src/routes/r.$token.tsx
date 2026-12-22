@@ -2,40 +2,57 @@ import { createFileRoute } from "@tanstack/react-router";
 import {
   ArrowLeft,
   ArrowRight,
+  Bath,
   BedDouble,
   Building2,
   Calendar,
+  Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   CreditCard,
   FileText,
   Home,
+  MapPin,
+  Maximize2,
   Minus,
+  Phone,
   Plus,
   RefreshCw,
   Scissors,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  User,
   Users,
   UtensilsCrossed,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
   MOBILE_MONEY_OPERATORS,
-  buildOfferActionLabel,
+  calculateBookingPrice,
   defaultFormSchemaForCategory,
   type FormField,
   type FormSchema,
   type JourneyPrefill,
+  type OfferAttributes,
+  type OfferOption,
+  type SelectedOptionInput,
   type UnifiedCatalogOffer,
-} from "../../packages/nexora-protocol/src/journey";
-import { Button } from "@/components/ui/button";
+} from "@nexora/protocol";
+import { extractAmenityKeys, getAmenityIcon } from "@/components/nexora/amenity-icons";
 import { getSupabase } from "@/lib/supabase/client";
 
-export const Route = createFileRoute("/r/$token")({ component: BookingFormPage });
+export const Route = createFileRoute("/r/$token")({ component: BookingEnginePage });
 
-type StaffOption = { id: string; label: string };
+type StaffOption = {
+  id: string;
+  label: string;
+  specialty?: string;
+  hours?: string;
+};
+
 type LegacyFormConfig = {
   occasions?: string[];
   seating_options?: string[];
@@ -47,6 +64,8 @@ type FormTokenData = {
   token: string;
   business_id: string;
   business_name: string;
+  tagline?: string;
+  cover_path?: string;
   category: "restaurant" | "hotel" | "apartment" | "beauty";
   city: string;
   commune: string;
@@ -85,16 +104,65 @@ type PaymentState = {
   expires_at: string;
 };
 
-const fieldClass =
-  "w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm shadow-xs outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20";
+type CartEntry = {
+  key: string;
+  offer: UnifiedCatalogOffer;
+  qty: number;
+  selectedOptions: Record<string, number>;
+};
 
-const money = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "USD" });
+type EngineLevel = "catalog" | "detail" | "checkout" | "confirmed";
 
-function formatPrice(cents: number, maxCents?: number | null, unit?: string) {
-  const base = money.format((cents || 0) / 100);
-  const range = maxCents && maxCents > cents ? ` – ${money.format(maxCents / 100)}` : "";
-  const suffix = unit === "night" ? " / nuit" : unit === "day" ? " / jour" : "";
-  return `${base}${range}${suffix}`;
+const SALON_TIME_SLOTS = [
+  "09:00", "09:30", "10:00", "10:30", "11:00", "11:30",
+  "12:00", "13:00", "14:00", "14:30", "15:00", "15:30",
+  "16:00", "16:30", "17:00", "17:30", "18:00",
+];
+
+const TABLE_TIME_SLOTS = [
+  "12:00", "12:30", "13:00", "13:30", "18:30", "19:00",
+  "19:30", "20:00", "20:30", "21:00", "21:30",
+];
+
+const PAYMENT_STATUS_LABELS: Record<string, string> = {
+  pending: "En attente d'initiation",
+  initiated: "Initié — validez sur votre téléphone",
+  processing: "Vérification en cours...",
+  paid: "Paiement confirmé ✓",
+  failed: "Paiement refusé ou annulé",
+  expired: "Délai expiré",
+};
+
+const inputCls =
+  "w-full rounded-xl border border-[#DFDBD2] bg-white px-3.5 py-2.5 text-sm text-[#0E1B16] outline-none transition focus:border-[#0B6B52] focus:ring-2 focus:ring-[#0B6B52]/15";
+
+function formatUsd(cents: number): string {
+  const value = Math.round(cents || 0) / 100;
+  return Number.isInteger(value) ? `${value} $` : `${value.toFixed(2)} $`;
+}
+
+function formatOfferPrice(offer: UnifiedCatalogOffer): string {
+  const base = formatUsd(offer.price_cents);
+  if (offer.price_unit === "night") return `${base} / nuit`;
+  if (offer.price_unit === "day") return `${base} / jour`;
+  if (offer.price_unit === "hour") return `${base} / heure`;
+  if (offer.price_unit === "event") return `${base} / événement`;
+  return base;
+}
+
+function priceModeLabel(mode: OfferOption["pricing_mode"]): string {
+  switch (mode) {
+    case "per_night":
+      return "/ nuit";
+    case "per_guest_night":
+      return "/ personne / nuit";
+    case "per_guest":
+      return "/ personne";
+    case "per_item":
+      return "/ article";
+    default:
+      return "(forfait)";
+  }
 }
 
 function diffNights(arrival: string, departure: string): number {
@@ -105,1084 +173,1955 @@ function diffNights(arrival: string, departure: string): number {
   return Math.round((d - a) / 86_400_000);
 }
 
-const PAYMENT_STATUS_LABELS: Record<string, string> = {
-  pending: "En attente d'initiation",
-  initiated: "Initié — validez sur votre téléphone",
-  verifying: "En cours de vérification serveur",
-  paid: "Payé (confirmé par le prestataire)",
-  failed: "Échoué — vous pouvez réessayer",
-  expired: "Expiré",
-  refunded: "Remboursé",
-};
+function todayIso(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return d.toISOString().slice(0, 10);
+}
 
-function BookingFormPage() {
+function getOfferGallery(offer: UnifiedCatalogOffer): string[] {
+  const list: string[] = [];
+  if (offer.image_path) list.push(offer.image_path);
+  if (Array.isArray(offer.gallery_paths)) {
+    for (const p of offer.gallery_paths) {
+      if (p && !list.includes(p)) list.push(p);
+    }
+  }
+  return list;
+}
+
+function getOfferOptions(offer: UnifiedCatalogOffer | null): OfferOption[] {
+  if (!offer || !Array.isArray(offer.offer_options)) return [];
+  return offer.offer_options;
+}
+
+function getOfferAttributes(offer: UnifiedCatalogOffer | null): OfferAttributes {
+  if (!offer || !offer.structured_attributes || typeof offer.structured_attributes !== "object") {
+    return {};
+  }
+  return offer.structured_attributes;
+}
+
+function BookingEnginePage() {
   const { token } = Route.useParams();
-  const [data, setData] = useState<FormTokenData | null>(null);
-  const [imageUrls, setImageUrls] = useState<Record<string, string>>({});
-  const [menuPdfUrl, setMenuPdfUrl] = useState<string>("");
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [data, setData] = useState<FormTokenData | null>(null);
+  const [signedUrls, setSignedUrls] = useState<Record<string, string>>({});
+  const [menuPdfUrl, setMenuPdfUrl] = useState<string | null>(null);
 
-  // 4-step journey state: 1 = Offer selection, 2 = Dynamic Form, 3 = Summary, 4 = Confirmation / Payment
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
-
-  // Selection state
-  const [restaurantMode, setRestaurantMode] = useState<"reservation" | "order">("reservation");
-  const [hotelTab, setHotelTab] = useState<"room" | "space">("room");
+  // Strict 3-level architecture (+ confirmed)
+  const [level, setLevel] = useState<EngineLevel>("catalog");
+  const [activeTab, setActiveTab] = useState<string>("all");
   const [selectedOfferId, setSelectedOfferId] = useState<string>("");
-  const [cart, setCart] = useState<Record<string, number>>({});
+  const [detailImgIdx, setDetailImgIdx] = useState(0);
 
-  // Core form fields (auto-prefilled from WhatsApp text or voice note!)
+  // Restaurant mode & cart
+  const [restaurantMode, setRestaurantMode] = useState<"order" | "table">("order");
+  const [orderFulfillment, setOrderFulfillment] = useState<"delivery" | "pickup" | "dine_in">("delivery");
+  const [cart, setCart] = useState<CartEntry[]>([]);
+
+  // Offer options selection (for current offer in Detail & Checkout)
+  const [selectedOptsMap, setSelectedOptsMap] = useState<Record<string, number>>({});
+
+  // Booking fields
   const [customerName, setCustomerName] = useState("");
-  const [contact, setContact] = useState("");
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [time, setTime] = useState("19:00");
-  const [arrival, setArrival] = useState(() => new Date().toISOString().slice(0, 10));
-  const [departure, setDeparture] = useState(() => new Date(Date.now() + 86_400_000).toISOString().slice(0, 10));
-  const [guests, setGuests] = useState("2");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [arrival, setArrival] = useState(todayIso(1));
+  const [departure, setDeparture] = useState(todayIso(3));
+  const [date, setDate] = useState(todayIso(1));
+  const [time, setTime] = useState("10:00");
+  const [guests, setGuests] = useState(2);
   const [staffId, setStaffId] = useState("");
-  const [orderMode, setOrderMode] = useState<"dine_in" | "pickup" | "delivery">("pickup");
-  const [occasion, setOccasion] = useState("");
-  const [seatingPreference, setSeatingPreference] = useState("");
-  const [specialRequests, setSpecialRequests] = useState("");
+  const [deliveryAddress, setDeliveryAddress] = useState("");
+  const [notes, setNotes] = useState("");
+  const [customAnswers, setCustomAnswers] = useState<Record<string, string>>({});
 
-  // Dynamic Form Builder answers
-  const [customAnswers, setCustomAnswers] = useState<Record<string, unknown>>({});
-
-  // Submission & Mobile Money Payment
+  // Submission & Mobile Money
   const [submitting, setSubmitting] = useState(false);
-  const [submitResult, setSubmitResult] = useState<SubmitResult | null>(null);
-  const [payCountry, setPayCountry] = useState("CD");
-  const [payOperator, setPayOperator] = useState("mpesa");
-  const [payPhone, setPayPhone] = useState("");
-  const [payBusy, setPayBusy] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [result, setResult] = useState<SubmitResult | null>(null);
+  const [paymentOperator, setPaymentOperator] = useState<string>("airtel_money");
+  const [paymentPhone, setPaymentPhone] = useState("");
   const [paymentState, setPaymentState] = useState<PaymentState | null>(null);
+  const [paymentBusy, setPaymentBusy] = useState(false);
 
+  // Load token data & sign all gallery/cover images
   useEffect(() => {
-    const supabase = getSupabase();
-    if (!supabase) {
-      setError("Service indisponible.");
-      setLoading(false);
-      return;
-    }
     let active = true;
-    void supabase.rpc("get_booking_form_token", { p_token: token }).then(async ({ data: res, error: rpcError }) => {
-      if (!active) return;
-      if (rpcError || !res) {
-        setError(rpcError?.message || "Ce lien n’est plus valide ou a déjà été utilisé.");
+    async function load() {
+      const supabase = getSupabase();
+      if (!supabase) {
+        setError("Service NEXORA indisponible.");
         setLoading(false);
         return;
       }
-      const payload = res as FormTokenData;
-      setData(payload);
-
-      // Apply prefilled data from WhatsApp text or voice note (NEVER make customer repeat!)
-      const pre = payload.prefilled_data ?? {};
-      if (pre.customer_name) setCustomerName(pre.customer_name);
-      const initialPhone = pre.contact || payload.customer_phone || "";
-      setContact(initialPhone);
-      setPayPhone(initialPhone);
-      if (pre.date) setDate(pre.date);
-      if (pre.time) setTime(pre.time);
-      if (pre.arrival) setArrival(pre.arrival);
-      if (pre.departure) setDeparture(pre.departure);
-      if (pre.guests) setGuests(String(pre.guests));
-      if (pre.mode) {
-        setOrderMode(pre.mode);
-        if (payload.category === "restaurant") setRestaurantMode("order");
+      const { data: raw, error: rpcError } = await supabase.rpc("get_booking_form_token", {
+        p_token: token,
+      });
+      if (!active) return;
+      if (rpcError || !raw) {
+        setError("Ce lien de réservation a expiré ou n’est plus valide. Demandez un nouveau lien sur WhatsApp.");
+        setLoading(false);
+        return;
       }
-      if (pre.adults) setCustomAnswers((prev) => ({ ...prev, adults: pre.adults, occupants: pre.adults }));
-      if (pre.children !== undefined) setCustomAnswers((prev) => ({ ...prev, children: pre.children }));
+      const parsed = raw as FormTokenData;
+      setData(parsed);
 
-      const catalog = Array.isArray(payload.catalog) ? payload.catalog : [];
-      if (payload.offer_group === "space") setHotelTab("space");
-      if (payload.category === "restaurant" && (payload.offer_group === "menu" || payload.offer_id)) {
-        setRestaurantMode("order");
+      const pf = parsed.prefilled_data ?? {};
+      if (pf.customer_name) setCustomerName(pf.customer_name);
+      if (pf.customer_phone || parsed.customer_phone) {
+        const phone = pf.customer_phone || parsed.customer_phone || "";
+        setCustomerPhone(phone);
+        setPaymentPhone(phone);
       }
-      if (payload.offer_id) {
-        setSelectedOfferId(payload.offer_id);
-        const picked = catalog.find((o) => o.id === payload.offer_id);
-        if (picked?.offer_group === "space") setHotelTab("space");
-        if (payload.category === "restaurant" && picked?.offer_kind === "menu_item") {
-          setCart({ [picked.id]: 1 });
+      if (pf.arrival) setArrival(pf.arrival);
+      if (pf.departure) setDeparture(pf.departure);
+      if (pf.date) setDate(pf.date);
+      if (pf.time) setTime(pf.time);
+      else if (parsed.category === "restaurant") setTime("19:30");
+      if (pf.guests && pf.guests > 0) setGuests(pf.guests);
+      if (pf.notes) setNotes(pf.notes);
+      if (pf.mode === "delivery" || pf.mode === "pickup" || pf.mode === "dine_in") {
+        setOrderFulfillment(pf.mode);
+      }
+
+      const catalog = parsed.catalog ?? [];
+
+      // Query string ?offer=<uuid> (from native WhatsApp Carousel URL CTA!)
+      const urlOfferId = typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("offer")
+        : null;
+      const targetOfferId = urlOfferId || parsed.offer_id || "";
+
+      if (parsed.category === "hotel") {
+        if (parsed.offer_group === "space") setActiveTab("spaces");
+        else setActiveTab("rooms");
+      } else if (parsed.category === "restaurant") {
+        if (parsed.offer_group === "table") {
+          setRestaurantMode("table");
+        } else {
           setRestaurantMode("order");
         }
-        // Jump straight to Step 2 when the customer already picked an offer on WhatsApp!
-        setStep(2);
-      } else if (payload.category === "restaurant" && catalog.length === 0) {
-        setStep(2);
+        setActiveTab("all");
+      } else {
+        setActiveTab("all");
       }
 
-      // Sign storage images for offer cards + optional Menu PDF
-      const paths = catalog.map((o) => o.image_path).filter(Boolean);
-      const signedMap: Record<string, string> = {};
-      await Promise.all(
-        paths.map(async (p) => {
-          const { data: signed } = await supabase.storage.from("business-media").createSignedUrl(p, 3600);
-          if (signed?.signedUrl) signedMap[p] = signed.signedUrl;
-        }),
-      );
-      if (payload.menu_pdf_path) {
-        const { data: pdfSigned } = await supabase.storage.from("business-media").createSignedUrl(payload.menu_pdf_path, 3600);
-        if (pdfSigned?.signedUrl && active) setMenuPdfUrl(pdfSigned.signedUrl);
+      if (targetOfferId && catalog.some((c) => c.id === targetOfferId)) {
+        setSelectedOfferId(targetOfferId);
+        // Deep-link from carousel card lands cleanly on Level 2 (Offer Detail)
+        setLevel("detail");
+      } else if (catalog[0]) {
+        setSelectedOfferId(catalog[0].id);
+        setLevel("catalog");
       }
-      if (active) {
-        setImageUrls(signedMap);
-        setLoading(false);
+
+      // Sign cover + all offer gallery images in a single batch
+      const allPaths = new Set<string>();
+      if (parsed.cover_path) allPaths.add(parsed.cover_path);
+      for (const offer of catalog) {
+        for (const p of getOfferGallery(offer)) allPaths.add(p);
       }
-    });
-    return () => { active = false; };
-  }, [token]);
-
-  const catalog = useMemo(() => (Array.isArray(data?.catalog) ? data.catalog : []), [data]);
-  const hotelRooms = useMemo(() => catalog.filter((o) => o.offer_group === "room"), [catalog]);
-  const hotelSpaces = useMemo(() => catalog.filter((o) => o.offer_group === "space"), [catalog]);
-
-  const visibleOffers = useMemo(() => {
-    if (!data) return [];
-    if (data.category === "hotel") return hotelTab === "space" ? hotelSpaces : hotelRooms;
-    return catalog;
-  }, [data, hotelTab, hotelRooms, hotelSpaces, catalog]);
-
-  const selectedOffer = useMemo(
-    () => catalog.find((o) => o.id === selectedOfferId) ?? null,
-    [catalog, selectedOfferId],
-  );
-
-  const activeSchema: FormSchema | null = useMemo(() => {
-    if (!data) return null;
-    if (data.form_schema && Array.isArray(data.form_schema.sections) && data.form_schema.sections.length > 0) {
-      return data.form_schema;
-    }
-    const group = data.category === "hotel" ? hotelTab : "";
-    return defaultFormSchemaForCategory(data.business_id, data.category, group);
-  }, [data, hotelTab]);
-
-  const cartItems = useMemo(
-    () =>
-      catalog
-        .filter((o) => (cart[o.id] ?? 0) > 0)
-        .map((o) => ({ offer: o, quantity: cart[o.id] ?? 0 })),
-    [catalog, cart],
-  );
-
-  const nights = useMemo(() => diffNights(arrival, departure), [arrival, departure]);
-
-  const estimatedTotalCents = useMemo(() => {
-    if (!data) return 0;
-    if (data.category === "restaurant" && restaurantMode === "order") {
-      return cartItems.reduce((sum, item) => sum + item.offer.price_cents * item.quantity, 0);
-    }
-    if (!selectedOffer) return 0;
-    if (selectedOffer.price_unit === "night") {
-      return selectedOffer.price_cents * Math.max(nights, 1);
-    }
-    return selectedOffer.price_cents;
-  }, [data, restaurantMode, cartItems, selectedOffer, nights]);
-
-  const isFieldVisible = (field: FormField): boolean => {
-    if (!field.enabled) return false;
-    if (!field.show_if?.field_key) return true;
-    const key = field.show_if.field_key;
-    const val = key === "mode" ? orderMode : customAnswers[key];
-    return String(val ?? "").toLowerCase() === field.show_if.equals.toLowerCase();
-  };
-
-  function validateStep2(): string | null {
-    if (!data) return "Données indisponibles";
-    if (customerName.trim().length < 2) return "Veuillez indiquer votre nom complet.";
-    if (data.category === "hotel" && hotelTab === "room") {
-      if (!selectedOfferId) return "Sélectionnez une chambre.";
-      if (nights <= 0) return "La date de départ doit être postérieure à la date d'arrivée.";
-    }
-    if (data.category === "hotel" && hotelTab === "space") {
-      if (!selectedOfferId) return "Sélectionnez un espace ou une salle.";
-      if (!date) return "Indiquez la date de l'événement.";
-    }
-    if (data.category === "apartment") {
-      if (!selectedOfferId) return "Sélectionnez un logement.";
-      if (nights <= 0) return "La date de départ doit être postérieure à la date d'arrivée.";
-    }
-    if (data.category === "beauty") {
-      if (!selectedOfferId) return "Sélectionnez une prestation.";
-      if (!date || !time) return "Choisissez la date et l'heure du rendez-vous.";
-    }
-    if (data.category === "restaurant" && restaurantMode === "order" && cartItems.length === 0) {
-      return "Ajoutez au moins un plat à votre commande.";
-    }
-    if (activeSchema) {
-      for (const sec of activeSchema.sections) {
-        for (const f of sec.fields) {
-          if (!isFieldVisible(f) || !f.required) continue;
-          const v = customAnswers[f.key];
-          if (v === undefined || v === null || (typeof v === "string" && !v.trim()) || (Array.isArray(v) && v.length === 0)) {
-            return `Le champ « ${f.label} » est obligatoire.`;
+      const pathArr = [...allPaths];
+      if (pathArr.length > 0) {
+        const signed = await supabase.storage.from("business-media").createSignedUrls(pathArr, 3600);
+        if (active && signed.data) {
+          const map: Record<string, string> = {};
+          for (const item of signed.data) {
+            if (item.path && item.signedUrl) map[item.path] = item.signedUrl;
           }
+          setSignedUrls(map);
         }
       }
-    }
-    return null;
-  }
 
-  function goToSummary() {
-    const err = validateStep2();
-    if (err) {
-      setError(err);
-      return;
-    }
-    setError(null);
-    setStep(3);
-  }
-
-  async function confirmAndSubmit() {
-    if (!data) return;
-    const supabase = getSupabase();
-    if (!supabase) return;
-    setSubmitting(true);
-    setError(null);
-    try {
-      let payload: Record<string, unknown>;
-      if (data.category === "restaurant" && restaurantMode === "order") {
-        payload = {
-          kind: "order",
-          mode: orderMode,
-          items: cartItems.map((c) => ({ menu_item_id: c.offer.id, quantity: c.quantity })),
-          contact: contact.trim(),
-          special_requests: specialRequests.trim(),
-          custom_answers: customAnswers,
-        };
-      } else if (data.category === "restaurant") {
-        payload = {
-          kind: "reservation",
-          date,
-          time,
-          guests: Number(guests) || 2,
-          occasion: occasion.trim(),
-          seating_preference: seatingPreference.trim(),
-          special_requests: specialRequests.trim(),
-          contact: contact.trim(),
-          custom_answers: customAnswers,
-        };
-      } else if (data.category === "hotel" && hotelTab === "space") {
-        payload = {
-          kind: "hotel_space",
-          offer_id: selectedOfferId,
-          date,
-          time,
-          guests: Number(guests) || 20,
-          contact: contact.trim(),
-          special_requests: specialRequests.trim(),
-          custom_answers: customAnswers,
-        };
-      } else if (data.category === "hotel" || data.category === "apartment") {
-        payload = {
-          kind: "reservation",
-          offer_id: selectedOfferId,
-          arrival,
-          departure,
-          contact: contact.trim(),
-          special_requests: specialRequests.trim(),
-          custom_answers: customAnswers,
-        };
-      } else {
-        payload = {
-          kind: "reservation",
-          offer_id: selectedOfferId,
-          staff_id: staffId,
-          date,
-          time,
-          contact: contact.trim(),
-          special_requests: specialRequests.trim(),
-          custom_answers: customAnswers,
-        };
+      if (parsed.menu_pdf_path) {
+        const pdfSigned = await supabase.storage.from("business-media").createSignedUrl(parsed.menu_pdf_path, 3600);
+        if (active && pdfSigned.data?.signedUrl) setMenuPdfUrl(pdfSigned.data.signedUrl);
       }
 
-      const { data: res, error: rpcError } = await supabase.rpc("submit_booking_form_token", {
+      setLoading(false);
+    }
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  const catalog = data?.catalog ?? [];
+
+  // Category-specific tabs for Level 1 Catalog
+  const catalogTabs = useMemo(() => {
+    if (!data) return [];
+    if (data.category === "hotel") {
+      const hasSuites = catalog.some((o) => o.offer_group === "room" && (o.subcategory === "suite" || /suite/i.test(o.name)));
+      const hasSpaces = catalog.some((o) => o.offer_group === "space");
+      return [
+        { id: "rooms", label: "Chambres" },
+        ...(hasSuites ? [{ id: "suites", label: "Suites" }] : []),
+        ...(hasSpaces ? [{ id: "spaces", label: "Espaces & salles" }] : []),
+      ];
+    }
+    if (data.category === "apartment") {
+      const types = new Set(catalog.map((o) => (o.subcategory || "apartment").toLowerCase()));
+      const tabs = [{ id: "all", label: "Tous" }];
+      if (types.has("studio")) tabs.push({ id: "studio", label: "Studios" });
+      if (types.has("apartment")) tabs.push({ id: "apartment", label: "Appartements" });
+      if (types.has("villa")) tabs.push({ id: "villa", label: "Villas" });
+      return tabs;
+    }
+    const cats = [...new Set(catalog.map((o) => o.category).filter((c): c is string => Boolean(c && c.trim())))];
+    return [{ id: "all", label: "Tout voir" }, ...cats.map((c) => ({ id: c, label: c }))];
+  }, [data, catalog]);
+
+  const filteredOffers = useMemo(() => {
+    if (!data) return [];
+    if (data.category === "hotel") {
+      if (activeTab === "spaces") return catalog.filter((o) => o.offer_group === "space");
+      if (activeTab === "suites") {
+        return catalog.filter((o) => o.offer_group === "room" && (o.subcategory === "suite" || /suite/i.test(o.name)));
+      }
+      const rooms = catalog.filter((o) => o.offer_group === "room" && o.subcategory !== "suite");
+      return rooms.length > 0 ? rooms : catalog.filter((o) => o.offer_group === "room");
+    }
+    if (data.category === "apartment") {
+      if (activeTab === "all") return catalog;
+      return catalog.filter((o) => (o.subcategory || "apartment").toLowerCase() === activeTab);
+    }
+    if (activeTab === "all") return catalog;
+    return catalog.filter((o) => o.category === activeTab);
+  }, [data, catalog, activeTab]);
+
+  const selectedOffer = useMemo(() => {
+    return (
+      catalog.find((o) => o.id === selectedOfferId) ??
+      filteredOffers[0] ??
+      catalog[0] ??
+      null
+    );
+  }, [catalog, filteredOffers, selectedOfferId]);
+
+  // Reset image index when switching selected offer
+  useEffect(() => {
+    setDetailImgIdx(0);
+  }, [selectedOffer?.id]);
+
+  // Auto-select required options when entering an offer
+  useEffect(() => {
+    const opts = getOfferOptions(selectedOffer);
+    const next: Record<string, number> = {};
+    for (const o of opts) {
+      if (o.required) next[o.id] = Math.max(1, o.min_qty || 1);
+    }
+    setSelectedOptsMap(next);
+  }, [selectedOffer?.id]);
+
+  const nights = useMemo(() => Math.max(1, diffNights(arrival, departure)), [arrival, departure]);
+
+  const selectedOptionsInput = useMemo<SelectedOptionInput[]>(() => {
+    return Object.entries(selectedOptsMap)
+      .filter(([, qty]) => qty > 0)
+      .map(([id, quantity]) => ({ id, quantity }));
+  }, [selectedOptsMap]);
+
+  // Dynamic price breakdown (100% synced with SQL nexora_compute_options_cents!)
+  const activePricing = useMemo(() => {
+    if (!selectedOffer) {
+      return { base_cents: 0, options_cents: 0, total_cents: 0, lines: [] };
+    }
+    const isStay = selectedOffer.offer_group === "room" || selectedOffer.offer_group === "listing";
+    return calculateBookingPrice({
+      offer: selectedOffer,
+      nights: isStay ? nights : 1,
+      guests,
+      quantity: 1,
+      selectedOptions: selectedOptionsInput,
+    });
+  }, [selectedOffer, nights, guests, selectedOptionsInput]);
+
+  // Restaurant cart pricing
+  const cartSummary = useMemo(() => {
+    let totalCents = 0;
+    let totalItems = 0;
+    const items = cart.map((entry) => {
+      const sel: SelectedOptionInput[] = Object.entries(entry.selectedOptions)
+        .filter(([, q]) => q > 0)
+        .map(([id, quantity]) => ({ id, quantity }));
+      const pricing = calculateBookingPrice({
+        offer: entry.offer,
+        nights: 1,
+        guests: 1,
+        quantity: entry.qty,
+        selectedOptions: sel,
+      });
+      totalCents += pricing.total_cents;
+      totalItems += entry.qty;
+      return { entry, pricing };
+    });
+    return { items, totalCents, totalItems };
+  }, [cart]);
+
+  // Custom dynamic form fields (excluding built-in ones already rendered professionally)
+  const extraFormFields = useMemo<FormField[]>(() => {
+    if (!data) return [];
+    const schema = data.form_schema?.sections?.length
+      ? data.form_schema
+      : defaultFormSchemaForCategory(data.category, data.business_id);
+    const builtInKeys = new Set([
+      "customer_name", "customer_phone", "phone", "arrival", "departure", "date", "time",
+      "guests", "notes", "mode", "delivery_address", "staff_id",
+    ]);
+    return schema.sections
+      .flatMap((section) => section.fields)
+      .filter((f) => f.enabled !== false && !builtInKeys.has(f.key) && !builtInKeys.has(f.id));
+  }, [data]);
+
+  function toggleOption(opt: OfferOption) {
+    setSelectedOptsMap((prev) => {
+      const current = prev[opt.id] ?? 0;
+      if (opt.kind === "variant") {
+        // Radio behavior among variants
+        const copy = { ...prev };
+        for (const other of getOfferOptions(selectedOffer)) {
+          if (other.kind === "variant") delete copy[other.id];
+        }
+        copy[opt.id] = current > 0 && !opt.required ? 0 : 1;
+        return copy;
+      }
+      if (current > 0) {
+        if (opt.required) return prev;
+        const copy = { ...prev };
+        delete copy[opt.id];
+        return copy;
+      }
+      return { ...prev, [opt.id]: 1 };
+    });
+  }
+
+  function stepOptionQty(opt: OfferOption, delta: number) {
+    setSelectedOptsMap((prev) => {
+      const current = prev[opt.id] ?? 0;
+      const minQ = opt.required ? Math.max(1, opt.min_qty || 1) : 0;
+      const maxQ = Math.max(1, opt.max_qty || 1);
+      const next = Math.min(maxQ, Math.max(minQ, current + delta));
+      const copy = { ...prev };
+      if (next <= 0) delete copy[opt.id];
+      else copy[opt.id] = next;
+      return copy;
+    });
+  }
+
+  function addOfferToCart(offer: UnifiedCatalogOffer, optsMap: Record<string, number> = {}) {
+    const sortedKey = Object.entries(optsMap)
+      .filter(([, q]) => q > 0)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, q]) => `${k}:${q}`)
+      .join(",");
+    const key = `${offer.id}__${sortedKey}`;
+    setCart((prev) => {
+      const existing = prev.find((c) => c.key === key);
+      if (existing) {
+        return prev.map((c) => (c.key === key ? { ...c, qty: c.qty + 1 } : c));
+      }
+      return [...prev, { key, offer, qty: 1, selectedOptions: { ...optsMap } }];
+    });
+  }
+
+  function updateCartQty(key: string, delta: number) {
+    setCart((prev) =>
+      prev
+        .map((c) => (c.key === key ? { ...c, qty: c.qty + delta } : c))
+        .filter((c) => c.qty > 0),
+    );
+  }
+
+  async function handleConfirmSubmission() {
+    if (!data) return;
+    setSubmitError(null);
+
+    if (!customerName.trim()) {
+      setSubmitError("Veuillez indiquer votre nom complet.");
+      return;
+    }
+    if (!customerPhone.trim()) {
+      setSubmitError("Veuillez renseigner votre numéro WhatsApp ou téléphone.");
+      return;
+    }
+
+    const isRestaurantOrder = data.category === "restaurant" && restaurantMode === "order";
+    if (isRestaurantOrder && cart.length === 0) {
+      setSubmitError("Ajoutez au moins un plat à votre panier.");
+      return;
+    }
+    if (isRestaurantOrder && orderFulfillment === "delivery" && !deliveryAddress.trim()) {
+      setSubmitError("Indiquez votre adresse de livraison.");
+      return;
+    }
+
+    const isStay =
+      selectedOffer &&
+      (selectedOffer.offer_group === "room" || selectedOffer.offer_group === "listing");
+    if (isStay && diffNights(arrival, departure) <= 0) {
+      setSubmitError("La date de départ doit être postérieure à la date d’arrivée.");
+      return;
+    }
+
+    for (const field of extraFormFields) {
+      if (field.required && !(customAnswers[field.id] ?? "").trim()) {
+        setSubmitError(`Le champ « ${field.label} » est obligatoire.`);
+        return;
+      }
+    }
+
+    const supabase = getSupabase();
+    if (!supabase) {
+      setSubmitError("Service indisponible.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const mergedAnswers: Record<string, string> = { ...customAnswers };
+      if (isRestaurantOrder && deliveryAddress.trim()) {
+        mergedAnswers["delivery_address"] = deliveryAddress.trim();
+      }
+
+      // Flatten selected options across cart for restaurant orders or single offer
+      let submitSelectedOptions: SelectedOptionInput[] = selectedOptionsInput;
+      if (isRestaurantOrder) {
+        const agg: Record<string, number> = {};
+        for (const entry of cart) {
+          for (const [optId, qty] of Object.entries(entry.selectedOptions)) {
+            if (qty > 0) agg[optId] = (agg[optId] ?? 0) + qty * entry.qty;
+          }
+        }
+        submitSelectedOptions = Object.entries(agg).map(([id, quantity]) => ({ id, quantity }));
+      }
+
+      const payload: Record<string, unknown> = {
+        customer_name: customerName.trim(),
+        phone: customerPhone.trim(),
+        guests,
+        notes: [
+          notes.trim(),
+          isRestaurantOrder && deliveryAddress.trim() ? `Livraison : ${deliveryAddress.trim()}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        custom_answers: mergedAnswers,
+        selected_options: submitSelectedOptions,
+      };
+
+      if (data.category === "hotel") {
+        if (selectedOffer?.offer_group === "space") {
+          payload["action"] = "space";
+          payload["space_id"] = selectedOffer.id;
+          payload["date"] = date;
+          payload["time"] = time;
+        } else {
+          payload["action"] = "room";
+          payload["room_type_id"] = selectedOffer?.id ?? "";
+          payload["arrival"] = arrival;
+          payload["departure"] = departure;
+        }
+      } else if (data.category === "apartment") {
+        payload["listing_id"] = selectedOffer?.id ?? "";
+        payload["arrival"] = arrival;
+        payload["departure"] = departure;
+      } else if (data.category === "beauty") {
+        payload["service_id"] = selectedOffer?.id ?? "";
+        payload["staff_id"] = staffId || null;
+        payload["date"] = date;
+        payload["time"] = time;
+      } else if (data.category === "restaurant") {
+        if (restaurantMode === "order") {
+          payload["action"] = "order";
+          payload["mode"] = orderFulfillment;
+          // Group same menu_item_id for SQL food_order_items while preserving option details in notes/selected_options
+          const itemCounts = new Map<string, number>();
+          const optionNotes: string[] = [];
+          for (const entry of cart) {
+            itemCounts.set(entry.offer.id, (itemCounts.get(entry.offer.id) ?? 0) + entry.qty);
+            const opts = getOfferOptions(entry.offer);
+            const chosenNames = Object.entries(entry.selectedOptions)
+              .filter(([, q]) => q > 0)
+              .map(([id, q]) => {
+                const found = opts.find((o) => o.id === id);
+                return found ? `${found.name}${q > 1 ? ` ×${q}` : ""}` : "";
+              })
+              .filter(Boolean);
+            if (chosenNames.length > 0) {
+              optionNotes.push(`${entry.offer.name} (${chosenNames.join(", ")})`);
+            }
+          }
+          payload["items"] = [...itemCounts.entries()].map(([item_id, quantity]) => ({
+            item_id,
+            quantity,
+          }));
+          if (optionNotes.length > 0) {
+            payload["notes"] = [String(payload["notes"] || ""), `Options : ${optionNotes.join(" ; ")}`]
+              .filter(Boolean)
+              .join(" · ");
+          }
+        } else {
+          payload["action"] = "table";
+          payload["date"] = date;
+          payload["time"] = time;
+        }
+      }
+
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc("submit_booking_form_token", {
         p_token: token,
-        p_customer_name: customerName.trim(),
         p_payload: payload,
       });
-      if (rpcError || !res) throw new Error(rpcError?.message || "Enregistrement impossible");
-      const result = res as SubmitResult;
-      setSubmitResult(result);
-      setStep(4);
+      if (rpcErr || !rpcRes) {
+        throw new Error(rpcErr?.message || "Impossible d’enregistrer votre demande.");
+      }
+
+      setResult(rpcRes as SubmitResult);
+      setLevel("confirmed");
+      window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Enregistrement impossible");
+      setSubmitError(caught instanceof Error ? caught.message : "Erreur lors de l’envoi.");
     } finally {
       setSubmitting(false);
     }
   }
 
   async function initiateMobileMoney() {
-    if (!submitResult?.payment_intent_id) return;
+    if (!result?.payment_intent_id) return;
     const supabase = getSupabase();
     if (!supabase) return;
-    setPayBusy(true);
-    setError(null);
+    setPaymentBusy(true);
     try {
-      const { data: res, error: rpcError } = await supabase.rpc("initiate_mobile_money_payment", {
-        p_intent_id: submitResult.payment_intent_id,
-        p_country: payCountry,
-        p_operator: payOperator,
-        p_phone: payPhone.trim(),
+      const { data: payRes, error: payErr } = await supabase.rpc("initiate_mobile_money_payment", {
+        p_intent_id: result.payment_intent_id,
+        p_operator: paymentOperator,
+        p_phone: paymentPhone || customerPhone,
       });
-      if (rpcError || !res) throw new Error(rpcError?.message || "Initiation impossible");
-      setPaymentState(res as PaymentState);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Initiation Mobile Money impossible");
+      if (payErr || !payRes) throw new Error(payErr?.message || "Initiation impossible");
+      setPaymentState(payRes as PaymentState);
+    } catch (e) {
+      setSubmitError(e instanceof Error ? e.message : "Paiement indisponible");
     } finally {
-      setPayBusy(false);
+      setPaymentBusy(false);
     }
   }
 
   async function refreshPaymentStatus() {
-    if (!submitResult?.payment_intent_id) return;
+    if (!result?.payment_intent_id) return;
     const supabase = getSupabase();
     if (!supabase) return;
-    setPayBusy(true);
+    setPaymentBusy(true);
     try {
-      const { data: res } = await supabase.rpc("get_payment_intent_status", {
-        p_intent_id: submitResult.payment_intent_id,
+      const { data: st } = await supabase.rpc("get_payment_intent_status", {
+        p_intent_id: result.payment_intent_id,
       });
-      if (res) setPaymentState(res as PaymentState);
+      if (st) setPaymentState(st as PaymentState);
     } finally {
-      setPayBusy(false);
+      setPaymentBusy(false);
     }
   }
 
+  // Hero cover URL
+  const heroImageUrl = useMemo(() => {
+    if (data?.cover_path && signedUrls[data.cover_path]) return signedUrls[data.cover_path];
+    for (const o of catalog) {
+      const first = getOfferGallery(o)[0];
+      if (first && signedUrls[first]) return signedUrls[first];
+    }
+    return "";
+  }, [data?.cover_path, catalog, signedUrls]);
+
+  // Loading & error views
   if (loading) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-gradient-to-b from-background to-secondary/30 p-4">
+      <div className="flex min-h-screen items-center justify-center bg-[#F6F3EC] p-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <div className="h-9 w-9 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-          <p className="text-sm text-muted-foreground">Chargement de votre espace interactif NEXORA…</p>
+          <div className="h-10 w-10 animate-spin rounded-full border-4 border-[#E2F1EC] border-t-[#0B6B52]" />
+          <p className="text-sm font-semibold text-[#0E1B16]">Chargement du catalogue NEXORA...</p>
         </div>
-      </main>
+      </div>
     );
   }
 
-  if (!data) {
+  if (error || !data) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-background p-4">
-        <div className="max-w-md rounded-2xl border border-border bg-card p-6 text-center shadow-sm">
-          <h1 className="text-lg font-semibold">Lien indisponible</h1>
-          <p className="mt-2 text-sm text-muted-foreground">{error || "Ce lien a expiré ou a déjà été utilisé."}</p>
-          <p className="mt-4 text-xs text-muted-foreground">Retournez sur votre conversation WhatsApp NEXORA pour recevoir un nouveau lien.</p>
+      <div className="flex min-h-screen items-center justify-center bg-[#F6F3EC] p-6">
+        <div className="max-w-md rounded-3xl bg-white p-7 text-center shadow-lg border border-black/5">
+          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#E2F1EC] text-[#0B6B52]">
+            <ShieldCheck className="h-6 w-6" />
+          </div>
+          <h1 className="text-lg font-bold text-[#0E1B16]">Lien expiré ou invalide</h1>
+          <p className="mt-2 text-sm text-neutral-600">
+            {error || "Ce lien n’est plus actif. Écrivez-nous sur WhatsApp pour recevoir un nouveau lien instantané."}
+          </p>
         </div>
-      </main>
+      </div>
     );
   }
 
-  const place = [data.commune, data.city].filter(Boolean).join(", ");
-  const stepLabels = [
-    { num: 1, label: "Offre" },
-    { num: 2, label: "Détails" },
-    { num: 3, label: "Récapitulatif" },
-    { num: 4, label: submitResult?.payment_required ? "Paiement" : "Confirmé" },
-  ];
+  const locationLine = [data.city, data.commune].filter(Boolean).join(", ");
+  const ctaPrimaryLabel =
+    selectedOffer?.offer_group === "space"
+      ? "Réserver cet espace"
+      : data.category === "hotel"
+        ? "Réserver cette chambre"
+        : data.category === "apartment"
+          ? "Réserver ce logement"
+          : data.category === "beauty"
+            ? "Choisir cette prestation"
+            : "Ajouter au panier";
 
-  const allowedOperators = activeSchema?.mobile_money_operators?.length
-    ? MOBILE_MONEY_OPERATORS.filter((op) => activeSchema.mobile_money_operators.includes(op.id))
-    : MOBILE_MONEY_OPERATORS;
+  const selectedOfferAmenities = selectedOffer
+    ? extractAmenityKeys(selectedOffer.amenities, getOfferAttributes(selectedOffer))
+    : [];
 
   return (
-    <main className="min-h-screen bg-gradient-to-b from-secondary/30 via-background to-background pb-16">
-      {/* Premium mobile-first sticky header */}
-      <header className="sticky top-0 z-20 border-b border-border/80 bg-background/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-2xl items-center justify-between gap-3 px-4 py-3">
+    <div className="min-h-screen bg-[#F6F3EC] text-[#0E1B16] pb-28">
+      <div className="mx-auto max-w-lg min-h-screen bg-[#F6F3EC] sm:shadow-2xl sm:border-x sm:border-black/5">
+        {/* ============================================================
+            NIVEAU 1 — CATALOGUE DE L'ÉTABLISSEMENT
+           ============================================================ */}
+        {level === "catalog" && (
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-primary">NEXORA · Réservation & Commande</p>
-            <h1 className="text-base font-bold leading-tight">{data.business_name}</h1>
-            {place ? <p className="text-xs text-muted-foreground">{place}</p> : null}
-          </div>
-          {menuPdfUrl ? (
-            <a
-              href={menuPdfUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-muted"
-            >
-              <FileText className="h-3.5 w-3.5 text-primary" />Menu PDF
-            </a>
-          ) : null}
-        </div>
-        {/* Progress bar */}
-        <div className="mx-auto max-w-2xl px-4 pb-3">
-          <div className="grid grid-cols-4 gap-1.5">
-            {stepLabels.map((s) => (
-              <div key={s.num} className="space-y-1">
-                <div className={`h-1.5 rounded-full transition-colors ${step >= s.num ? "bg-primary" : "bg-muted"}`} />
-                <p className={`text-[10px] font-medium ${step === s.num ? "text-primary" : "text-muted-foreground"}`}>
-                  {s.num}. {s.label}
-                </p>
+            {/* Full-bleed Hero Card (inspired by Mockup Phone #2) */}
+            <div className="relative h-64 w-full overflow-hidden bg-[#0E1B16]">
+              {heroImageUrl ? (
+                <img
+                  src={heroImageUrl}
+                  alt={data.business_name}
+                  className="h-full w-full object-cover opacity-90"
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#0E1B16] via-[#13382C] to-[#0B6B52]">
+                  {data.category === "hotel" && <Building2 className="h-14 w-14 text-emerald-300/60" />}
+                  {data.category === "apartment" && <Home className="h-14 w-14 text-emerald-300/60" />}
+                  {data.category === "restaurant" && <UtensilsCrossed className="h-14 w-14 text-emerald-300/60" />}
+                  {data.category === "beauty" && <Scissors className="h-14 w-14 text-emerald-300/60" />}
+                </div>
+              )}
+              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent" />
+
+              {/* Top brand pill */}
+              <div className="absolute left-4 right-4 top-4 flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0E1B16]/75 px-3 py-1 text-[11px] font-bold tracking-wide text-white backdrop-blur-md">
+                  <Sparkles className="h-3 w-3 text-emerald-300" /> NEXORA
+                </span>
+                {menuPdfUrl && (
+                  <a
+                    href={menuPdfUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-full bg-white/90 px-3 py-1 text-xs font-semibold text-[#0B6B52]"
+                  >
+                    <FileText className="h-3.5 w-3.5" /> Carte PDF
+                  </a>
+                )}
               </div>
-            ))}
-          </div>
-        </div>
-      </header>
 
-      <div className="mx-auto max-w-2xl space-y-5 px-4 pt-5">
-        {data.form_config?.instructions || activeSchema?.description ? (
-          <div className="rounded-2xl border border-primary/20 bg-primary/5 p-3.5 text-xs text-foreground">
-            {data.form_config?.instructions || activeSchema?.description}
-          </div>
-        ) : null}
-
-        {error ? (
-          <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-            {error}
-          </div>
-        ) : null}
-
-        {/* ÉTAPE 1 — SÉLECTION VISUELLE & CARROUSEL DES OFFRES */}
-        {step === 1 ? (
-          <section className="space-y-4">
-            {data.category === "hotel" ? (
-              <div className="grid grid-cols-2 gap-2 rounded-2xl bg-muted/60 p-1.5">
-                <button
-                  type="button"
-                  onClick={() => { setHotelTab("room"); setSelectedOfferId(""); }}
-                  className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition ${
-                    hotelTab === "room" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
-                  }`}
-                >
-                  <BedDouble className="h-4 w-4" />Chambres ({hotelRooms.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setHotelTab("space"); setSelectedOfferId(""); }}
-                  className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition ${
-                    hotelTab === "space" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
-                  }`}
-                >
-                  <Building2 className="h-4 w-4" />Espaces & salles ({hotelSpaces.length})
-                </button>
+              {/* Business title overlay */}
+              <div className="absolute bottom-4 left-4 right-4 text-white">
+                <h1 className="text-2xl font-extrabold tracking-tight drop-shadow-xs">
+                  {data.business_name}
+                </h1>
+                {locationLine && (
+                  <p className="mt-0.5 flex items-center gap-1 text-xs font-medium text-white/90">
+                    <MapPin className="h-3.5 w-3.5 text-emerald-300" />
+                    {locationLine}
+                  </p>
+                )}
+                {data.tagline && (
+                  <p className="mt-1 line-clamp-1 text-xs text-white/75">{data.tagline}</p>
+                )}
               </div>
-            ) : null}
+            </div>
 
-            {data.category === "restaurant" ? (
-              <div className="grid grid-cols-2 gap-2 rounded-2xl bg-muted/60 p-1.5">
-                <button
-                  type="button"
-                  onClick={() => setRestaurantMode("reservation")}
-                  className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition ${
-                    restaurantMode === "reservation" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
-                  }`}
-                >
-                  <UtensilsCrossed className="h-4 w-4" />Réserver une table
-                </button>
-                {data.form_config?.allow_orders !== false ? (
+            {/* White rounded content sheet */}
+            <div className="-mt-4 relative rounded-t-3xl bg-[#F6F3EC] px-4 pt-5 space-y-5">
+              {/* Restaurant mode switcher: Commander vs Réserver une table */}
+              {data.category === "restaurant" && (
+                <div className="grid grid-cols-2 gap-2 rounded-2xl bg-white p-1.5 shadow-xs border border-black/5">
                   <button
                     type="button"
                     onClick={() => setRestaurantMode("order")}
-                    className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition ${
-                      restaurantMode === "order" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
+                    className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold transition ${
+                      restaurantMode === "order"
+                        ? "bg-[#0B6B52] text-white shadow-xs"
+                        : "text-neutral-600 hover:bg-[#F6F3EC]"
                     }`}
                   >
-                    <ShoppingBag className="h-4 w-4" />Commander ({cartItems.reduce((s, i) => s + i.quantity, 0)})
+                    <ShoppingBag className="h-4 w-4" /> Commander un plat
                   </button>
-                ) : null}
-              </div>
-            ) : null}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRestaurantMode("table");
+                      setLevel("checkout");
+                    }}
+                    className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold transition ${
+                      restaurantMode === "table"
+                        ? "bg-[#0B6B52] text-white shadow-xs"
+                        : "text-neutral-600 hover:bg-[#F6F3EC]"
+                    }`}
+                  >
+                    <Calendar className="h-4 w-4" /> Réserver une table
+                  </button>
+                </div>
+              )}
 
-            {data.category === "restaurant" && restaurantMode === "reservation" ? (
-              <div className="rounded-2xl border border-border bg-card p-6 text-center shadow-xs">
-                <UtensilsCrossed className="mx-auto h-8 w-8 text-primary" />
-                <h2 className="mt-3 text-base font-semibold">Réservation de table</h2>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  Indiquez votre date, votre heure, le nombre de convives et vos préférences à l’étape suivante.
-                </p>
-                <Button className="mt-5 w-full sm:w-auto" onClick={() => setStep(2)}>
-                  Continuer vers le formulaire <ArrowRight className="ml-2 h-4 w-4" />
-                </Button>
-              </div>
-            ) : visibleOffers.length === 0 ? (
-              <div className="rounded-2xl border border-border bg-card p-6 text-center">
-                <p className="text-sm font-medium">Aucune offre disponible dans cette catégorie pour le moment.</p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Vous pouvez essayer une autre catégorie ou contacter l’établissement.
-                </p>
-              </div>
-            ) : (
-              <>
-                {/* Visual mobile-first card grid / carousel */}
-                <div className="grid gap-4 sm:grid-cols-2">
-                  {visibleOffers.map((offer) => {
-                    const img = offer.image_path ? imageUrls[offer.image_path] : "";
-                    const isOrder = data.category === "restaurant" && restaurantMode === "order";
-                    const qty = cart[offer.id] ?? 0;
-                    const isSelected = isOrder ? qty > 0 : selectedOfferId === offer.id;
+              {/* Category Tabs */}
+              {catalogTabs.length > 1 && (
+                <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+                  {catalogTabs.map((t) => {
+                    const isActive = activeTab === t.id;
                     return (
-                      <article
-                        key={offer.id}
-                        className={`overflow-hidden rounded-2xl border bg-card shadow-xs transition ${
-                          isSelected ? "border-primary ring-2 ring-primary/20" : "border-border hover:border-primary/40"
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(t.id);
+                          const firstMatch = catalog.find((o) => {
+                            if (data.category === "hotel") {
+                              if (t.id === "spaces") return o.offer_group === "space";
+                              if (t.id === "suites") return o.offer_group === "room" && (o.subcategory === "suite" || /suite/i.test(o.name));
+                              return o.offer_group === "room";
+                            }
+                            if (data.category === "apartment") {
+                              return t.id === "all" || (o.subcategory || "apartment").toLowerCase() === t.id;
+                            }
+                            return t.id === "all" || o.category === t.id;
+                          });
+                          if (firstMatch) setSelectedOfferId(firstMatch.id);
+                        }}
+                        className={`shrink-0 rounded-full px-4 py-2 text-xs font-bold transition ${
+                          isActive
+                            ? "bg-[#0B6B52] text-white shadow-xs"
+                            : "bg-white text-neutral-700 border border-black/5 hover:bg-[#E2F1EC]"
                         }`}
                       >
-                        <div className="relative aspect-[16/10] w-full bg-muted">
-                          {img ? (
-                            <img src={img} alt={offer.name} className="h-full w-full object-cover" />
-                          ) : (
-                            <div className="flex h-full w-full items-center justify-center text-muted-foreground">
-                              {offer.offer_kind === "room_type" ? <BedDouble className="h-8 w-8 opacity-40" /> :
-                                offer.offer_kind === "hotel_space" ? <Building2 className="h-8 w-8 opacity-40" /> :
-                                offer.offer_kind === "beauty_service" ? <Scissors className="h-8 w-8 opacity-40" /> :
-                                offer.offer_kind === "listing" ? <Home className="h-8 w-8 opacity-40" /> :
-                                <UtensilsCrossed className="h-8 w-8 opacity-40" />}
-                            </div>
-                          )}
-                          <span className="absolute right-2.5 top-2.5 rounded-full bg-background/90 px-2.5 py-1 text-xs font-bold shadow-xs backdrop-blur">
-                            {formatPrice(offer.price_cents, offer.max_price_cents, offer.price_unit)}
-                          </span>
-                        </div>
-                        <div className="space-y-2.5 p-4">
-                          <div>
-                            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{offer.category}</p>
-                            <h3 className="text-base font-semibold leading-snug">{offer.name}</h3>
-                            {offer.description ? (
-                              <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{offer.description}</p>
-                            ) : null}
-                          </div>
-                          <div className="flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
-                            {offer.capacity ? <span className="inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5"><Users className="h-3 w-3" />{offer.capacity} pers.</span> : null}
-                            {offer.duration_minutes ? <span className="inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5"><Clock className="h-3 w-3" />{offer.duration_minutes} min</span> : null}
-                            {offer.bedrooms ? <span className="rounded-md bg-secondary px-2 py-0.5">{offer.bedrooms} ch.</span> : null}
-                            {offer.bathrooms ? <span className="rounded-md bg-secondary px-2 py-0.5">{offer.bathrooms} sdb</span> : null}
-                            {offer.beds ? <span className="rounded-md bg-secondary px-2 py-0.5">{offer.beds}</span> : null}
-                          </div>
-
-                          {isOrder ? (
-                            <div className="flex items-center justify-between pt-1">
-                              <span className="text-xs font-medium text-muted-foreground">
-                                {qty > 0 ? `${qty} dans le panier` : "Ajouter au panier"}
-                              </span>
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  className="flex h-8 w-8 items-center justify-center rounded-full border border-border hover:bg-muted"
-                                  onClick={() => setCart((p) => ({ ...p, [offer.id]: Math.max(0, (p[offer.id] ?? 0) - 1) }))}
-                                >
-                                  <Minus className="h-3.5 w-3.5" />
-                                </button>
-                                <span className="w-5 text-center text-sm font-semibold">{qty}</span>
-                                <button
-                                  type="button"
-                                  className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground"
-                                  onClick={() => setCart((p) => ({ ...p, [offer.id]: (p[offer.id] ?? 0) + 1 }))}
-                                >
-                                  <Plus className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <Button
-                              type="button"
-                              className="w-full"
-                              variant={isSelected ? "default" : "outline"}
-                              onClick={() => {
-                                setSelectedOfferId(offer.id);
-                                setError(null);
-                                setStep(2);
-                              }}
-                            >
-                              {buildOfferActionLabel(offer)}
-                            </Button>
-                          )}
-                        </div>
-                      </article>
+                        {t.label}
+                      </button>
                     );
                   })}
                 </div>
+              )}
 
-                {data.category === "restaurant" && restaurantMode === "order" && cartItems.length > 0 ? (
-                  <div className="sticky bottom-3 flex items-center justify-between gap-3 rounded-2xl border border-primary/30 bg-card/95 p-3.5 shadow-lg backdrop-blur">
-                    <div>
-                      <p className="text-xs text-muted-foreground">{cartItems.reduce((s, i) => s + i.quantity, 0)} article(s)</p>
-                      <p className="text-base font-bold">{money.format(estimatedTotalCents / 100)}</p>
-                    </div>
-                    <Button type="button" onClick={() => setStep(2)}>
-                      Poursuivre la commande <ArrowRight className="ml-1.5 h-4 w-4" />
-                    </Button>
-                  </div>
-                ) : null}
-              </>
-            )}
-          </section>
-        ) : null}
-
-        {/* ÉTAPE 2 — FORMULAIRE DYNAMIQUE PERSONNALISÉ & PRÉ-REMPLI */}
-        {step === 2 ? (
-          <section className="space-y-4">
-            {/* Selected offer banner with 1-click change */}
-            {selectedOffer ? (
-              <div className="flex items-center justify-between gap-3 rounded-2xl border border-primary/25 bg-card p-3.5 shadow-xs">
-                <div>
-                  <p className="text-[11px] font-medium uppercase tracking-wide text-primary">Offre sélectionnée</p>
-                  <p className="font-semibold">{selectedOffer.name}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {formatPrice(selectedOffer.price_cents, selectedOffer.max_price_cents, selectedOffer.price_unit)}
+              {/* Offer Cards Carousel / Visual Grid */}
+              {filteredOffers.length === 0 ? (
+                <div className="rounded-2xl bg-white p-8 text-center border border-black/5">
+                  <p className="text-sm font-medium text-neutral-600">
+                    Aucune offre disponible dans cette catégorie pour le moment.
                   </p>
                 </div>
-                <Button type="button" variant="outline" size="sm" onClick={() => setStep(1)}>
-                  Changer
-                </Button>
-              </div>
-            ) : null}
+              ) : data.category === "restaurant" ? (
+                /* RESTAURANT: Rich Food Cards Grid with instant Add or Customize */
+                <div className="space-y-3">
+                  {filteredOffers.map((offer) => {
+                    const imgPath = getOfferGallery(offer)[0];
+                    const imgUrl = imgPath ? signedUrls[imgPath] : "";
+                    const opts = getOfferOptions(offer);
+                    const qtyInCart = cart
+                      .filter((c) => c.offer.id === offer.id)
+                      .reduce((s, c) => s + c.qty, 0);
+                    return (
+                      <div
+                        key={offer.id}
+                        className="flex gap-3.5 rounded-2xl bg-white p-3 shadow-xs border border-black/5 transition hover:border-[#0B6B52]/40"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedOfferId(offer.id);
+                            setLevel("detail");
+                          }}
+                          className="relative h-24 w-24 shrink-0 overflow-hidden rounded-xl bg-neutral-100"
+                        >
+                          {imgUrl ? (
+                            <img src={imgUrl} alt={offer.name} className="h-full w-full object-cover" />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center text-[#0B6B52]/40">
+                              <UtensilsCrossed className="h-7 w-7" />
+                            </div>
+                          )}
+                          {qtyInCart > 0 && (
+                            <span className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-[#0B6B52] text-xs font-extrabold text-white shadow">
+                              {qtyInCart}
+                            </span>
+                          )}
+                        </button>
+                        <div className="flex flex-1 flex-col justify-between min-w-0">
+                          <div
+                            onClick={() => {
+                              setSelectedOfferId(offer.id);
+                              setLevel("detail");
+                            }}
+                            className="cursor-pointer"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <h3 className="text-sm font-bold text-[#0E1B16] line-clamp-1">{offer.name}</h3>
+                              <span className="shrink-0 text-sm font-extrabold text-[#0B6B52]">
+                                {formatUsd(offer.price_cents)}
+                              </span>
+                            </div>
+                            {offer.description && (
+                              <p className="mt-0.5 line-clamp-2 text-xs text-neutral-500">
+                                {offer.description}
+                              </p>
+                            )}
+                          </div>
+                          <div className="mt-2 flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedOfferId(offer.id);
+                                setLevel("detail");
+                              }}
+                              className="text-xs font-semibold text-[#0B6B52] underline"
+                            >
+                              {opts.length > 0 ? `Personnaliser (${opts.length} options)` : "Détails"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (opts.some((o) => o.required)) {
+                                  setSelectedOfferId(offer.id);
+                                  setLevel("detail");
+                                } else {
+                                  addOfferToCart(offer, {});
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-xl bg-[#0B6B52] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#095944]"
+                            >
+                              <Plus className="h-3.5 w-3.5" /> Ajouter
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                /* HOTEL / APARTMENT / BEAUTY: Horizontal Tactile Carousel + Amenities Icon Grid (Mockup Phone #2!) */
+                <div className="space-y-4">
+                  <div className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory">
+                    {filteredOffers.map((offer) => {
+                      const imgPath = getOfferGallery(offer)[0];
+                      const imgUrl = imgPath ? signedUrls[imgPath] : "";
+                      const active = selectedOffer?.id === offer.id;
+                      return (
+                        <button
+                          key={offer.id}
+                          type="button"
+                          onClick={() => setSelectedOfferId(offer.id)}
+                          className={`snap-start w-48 shrink-0 overflow-hidden rounded-2xl bg-white text-left transition ${
+                            active
+                              ? "ring-2 ring-[#0B6B52] shadow-md"
+                              : "border border-black/5 opacity-90 hover:opacity-100"
+                          }`}
+                        >
+                          <div className="relative h-32 w-full bg-neutral-100">
+                            {imgUrl ? (
+                              <img src={imgUrl} alt={offer.name} className="h-full w-full object-cover" />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center bg-[#E2F1EC] text-[#0B6B52]">
+                                {data.category === "beauty" ? (
+                                  <Scissors className="h-7 w-7" />
+                                ) : (
+                                  <BedDouble className="h-7 w-7" />
+                                )}
+                              </div>
+                            )}
+                            {getOfferGallery(offer).length > 1 && (
+                              <span className="absolute bottom-2 right-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white">
+                                {getOfferGallery(offer).length} photos
+                              </span>
+                            )}
+                          </div>
+                          <div className="p-3">
+                            <p className="truncate text-sm font-bold text-[#0E1B16]">{offer.name}</p>
+                            <p className="mt-0.5 text-xs font-extrabold text-[#0B6B52]">
+                              {formatOfferPrice(offer)}
+                            </p>
+                            {offer.duration_minutes ? (
+                              <p className="mt-0.5 flex items-center gap-1 text-[11px] text-neutral-500">
+                                <Clock className="h-3 w-3" /> {offer.duration_minutes} min
+                              </p>
+                            ) : null}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-            {/* Core dates / mode / quantities */}
-            <div className="space-y-4 rounded-2xl border border-border bg-card p-5 shadow-xs">
-              <h2 className="flex items-center gap-2 text-base font-semibold">
-                <Calendar className="h-4 w-4 text-primary" />
-                {data.category === "hotel" && hotelTab === "room"
-                  ? "Informations sur le séjour"
-                  : data.category === "hotel" && hotelTab === "space"
-                    ? "Date & participants"
-                    : data.category === "apartment"
-                      ? "Dates du séjour"
-                      : data.category === "beauty"
-                        ? "Créneau du rendez-vous"
-                        : restaurantMode === "order"
-                          ? "Mode de récupération"
-                          : "Détails de la réservation"}
-              </h2>
+                  {/* Selected offer quick preview + Amenity Icons Grid */}
+                  {selectedOffer && (
+                    <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5 space-y-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <h2 className="text-base font-extrabold text-[#0E1B16]">{selectedOffer.name}</h2>
+                          {selectedOffer.description && (
+                            <p className="mt-1 text-xs text-neutral-600 line-clamp-2">
+                              {selectedOffer.description}
+                            </p>
+                          )}
+                        </div>
+                        <span className="shrink-0 rounded-xl bg-[#E2F1EC] px-2.5 py-1 text-xs font-extrabold text-[#0B6B52]">
+                          {formatOfferPrice(selectedOffer)}
+                        </span>
+                      </div>
 
-              {(data.category === "hotel" && hotelTab === "room") || data.category === "apartment" ? (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="grid gap-1 text-sm">
-                    <span>Date d’arrivée *</span>
-                    <input type="date" className={fieldClass} value={arrival} onChange={(e) => setArrival(e.target.value)} required />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    <span>Date de départ *</span>
-                    <input type="date" className={fieldClass} value={departure} onChange={(e) => setDeparture(e.target.value)} required />
-                  </label>
-                  {nights > 0 ? (
-                    <div className="flex items-center justify-between rounded-xl bg-secondary/50 px-3.5 py-2 text-xs sm:col-span-2">
-                      <span>Durée calculée : <strong>{nights} nuit(s)</strong></span>
-                      {estimatedTotalCents > 0 ? <span>Total estimé : <strong>{money.format(estimatedTotalCents / 100)}</strong></span> : null}
+                      {/* Key attributes + Amenity icons grid */}
+                      <div className="grid grid-cols-3 gap-2">
+                        {selectedOfferAmenities.slice(0, 4).map((key) => {
+                          const { label, Icon } = getAmenityIcon(key);
+                          return (
+                            <div
+                              key={key}
+                              className="flex flex-col items-center justify-center rounded-xl bg-[#F6F3EC] p-2.5 text-center"
+                            >
+                              <Icon className="h-5 w-5 text-[#0B6B52]" />
+                              <span className="mt-1 text-[11px] font-semibold text-[#0E1B16] leading-tight">
+                                {label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                        {selectedOffer.capacity ? (
+                          <div className="flex flex-col items-center justify-center rounded-xl bg-[#F6F3EC] p-2.5 text-center">
+                            <Users className="h-5 w-5 text-[#0B6B52]" />
+                            <span className="mt-1 text-[11px] font-semibold text-[#0E1B16]">
+                              {selectedOffer.capacity} {data.category === "hotel" || data.category === "apartment" ? "voyageurs" : "pers."}
+                            </span>
+                          </div>
+                        ) : null}
+                        {data.category === "apartment" && (
+                          <>
+                            <div className="flex flex-col items-center justify-center rounded-xl bg-[#F6F3EC] p-2.5 text-center">
+                              <BedDouble className="h-5 w-5 text-[#0B6B52]" />
+                              <span className="mt-1 text-[11px] font-semibold text-[#0E1B16]">
+                                {selectedOffer.bedrooms ?? 1} ch.
+                              </span>
+                            </div>
+                            <div className="flex flex-col items-center justify-center rounded-xl bg-[#F6F3EC] p-2.5 text-center">
+                              <Bath className="h-5 w-5 text-[#0B6B52]" />
+                              <span className="mt-1 text-[11px] font-semibold text-[#0E1B16]">
+                                {selectedOffer.bathrooms ?? 1} sdb
+                              </span>
+                            </div>
+                          </>
+                        )}
+                        {data.category === "beauty" && selectedOffer.duration_minutes ? (
+                          <div className="flex flex-col items-center justify-center rounded-xl bg-[#F6F3EC] p-2.5 text-center">
+                            <Clock className="h-5 w-5 text-[#0B6B52]" />
+                            <span className="mt-1 text-[11px] font-semibold text-[#0E1B16]">
+                              {selectedOffer.duration_minutes} min
+                            </span>
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setLevel("detail")}
+                          className="rounded-xl border border-[#0B6B52]/30 bg-white py-3 text-xs font-bold text-[#0B6B52] hover:bg-[#E2F1EC]"
+                        >
+                          Voir la fiche complète
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLevel("checkout")}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0B6B52] py-3 text-xs font-bold text-white shadow-sm hover:bg-[#095944]"
+                        >
+                          {ctaPrimaryLabel} <ArrowRight className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
-                  ) : null}
+                  )}
                 </div>
-              ) : null}
+              )}
+            </div>
 
-              {data.category === "hotel" && hotelTab === "space" ? (
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <label className="grid gap-1 text-sm">
-                    <span>Date *</span>
-                    <input type="date" className={fieldClass} value={date} onChange={(e) => setDate(e.target.value)} required />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    <span>Heure de début</span>
-                    <input type="time" className={fieldClass} value={time} onChange={(e) => setTime(e.target.value)} />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    <span>Participants *</span>
-                    <input type="number" min="1" className={fieldClass} value={guests} onChange={(e) => setGuests(e.target.value)} required />
-                  </label>
-                </div>
-              ) : null}
+            {/* Sticky Cart Bar for Restaurant */}
+            {data.category === "restaurant" && cartSummary.totalItems > 0 && (
+              <div className="fixed inset-x-0 bottom-0 z-30 mx-auto max-w-lg border-t border-black/10 bg-white/95 p-4 backdrop-blur-md">
+                <button
+                  type="button"
+                  onClick={() => setLevel("checkout")}
+                  className="flex w-full items-center justify-between rounded-2xl bg-[#0B6B52] px-5 py-3.5 text-sm font-bold text-white shadow-lg hover:bg-[#095944]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white/20 text-xs font-extrabold">
+                      {cartSummary.totalItems}
+                    </span>
+                    Finaliser ma commande
+                  </span>
+                  <span>{formatUsd(cartSummary.totalCents)} →</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
-              {data.category === "beauty" ? (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="grid gap-1 text-sm">
-                    <span>Date *</span>
-                    <input type="date" className={fieldClass} value={date} onChange={(e) => setDate(e.target.value)} required />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    <span>Heure *</span>
-                    <input type="time" className={fieldClass} value={time} onChange={(e) => setTime(e.target.value)} required />
-                  </label>
-                  {(data.staff ?? []).length > 0 ? (
-                    <label className="grid gap-1 text-sm sm:col-span-2">
-                      <span>Praticien(ne) préféré(e)</span>
-                      <select className={fieldClass} value={staffId} onChange={(e) => setStaffId(e.target.value)}>
-                        <option value="">Sans préférence</option>
-                        {(data.staff ?? []).map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-                      </select>
-                    </label>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {data.category === "restaurant" && restaurantMode === "reservation" ? (
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <label className="grid gap-1 text-sm">
-                    <span>Date *</span>
-                    <input type="date" className={fieldClass} value={date} onChange={(e) => setDate(e.target.value)} required />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    <span>Heure *</span>
-                    <input type="time" className={fieldClass} value={time} onChange={(e) => setTime(e.target.value)} required />
-                  </label>
-                  <label className="grid gap-1 text-sm">
-                    <span>Personnes *</span>
-                    <input type="number" min="1" max="40" className={fieldClass} value={guests} onChange={(e) => setGuests(e.target.value)} required />
-                  </label>
-                  {(data.form_config?.occasions ?? []).length > 0 ? (
-                    <label className="grid gap-1 text-sm sm:col-span-2">
-                      <span>Occasion</span>
-                      <select className={fieldClass} value={occasion} onChange={(e) => setOccasion(e.target.value)}>
-                        <option value="">Standard</option>
-                        {(data.form_config?.occasions ?? []).map((occ) => <option key={occ} value={occ}>{occ}</option>)}
-                      </select>
-                    </label>
-                  ) : null}
-                  {(data.form_config?.seating_options ?? []).length > 0 ? (
-                    <label className="grid gap-1 text-sm">
-                      <span>Placement</span>
-                      <select className={fieldClass} value={seatingPreference} onChange={(e) => setSeatingPreference(e.target.value)}>
-                        <option value="">Indifférent</option>
-                        {(data.form_config?.seating_options ?? []).map((s) => <option key={s} value={s}>{s}</option>)}
-                      </select>
-                    </label>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {data.category === "restaurant" && restaurantMode === "order" ? (
-                <div className="grid grid-cols-3 gap-2">
-                  {([
-                    ["pickup", "À emporter"],
-                    ["delivery", "Livraison"],
-                    ["dine_in", "Sur place"],
-                  ] as const).map(([val, lbl]) => (
+        {/* ============================================================
+            NIVEAU 2 — FICHE DÉTAILLÉE DE L'OFFRE
+           ============================================================ */}
+        {level === "detail" && selectedOffer && (
+          <div>
+            {/* Multi-image Gallery */}
+            <div className="relative h-72 w-full bg-[#0E1B16]">
+              {(() => {
+                const gallery = getOfferGallery(selectedOffer);
+                const curPath = gallery[detailImgIdx];
+                const curUrl = curPath ? signedUrls[curPath] : heroImageUrl;
+                return (
+                  <>
+                    {curUrl ? (
+                      <img src={curUrl} alt={selectedOffer.name} className="h-full w-full object-cover" />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#0E1B16] to-[#0B6B52] text-emerald-200">
+                        <Sparkles className="h-12 w-12" />
+                      </div>
+                    )}
                     <button
-                      key={val}
                       type="button"
-                      onClick={() => setOrderMode(val)}
-                      className={`rounded-xl border px-3 py-2.5 text-xs font-semibold transition ${
-                        orderMode === val ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background hover:bg-muted"
+                      onClick={() => setLevel("catalog")}
+                      className="absolute left-4 top-4 inline-flex items-center gap-1.5 rounded-full bg-black/55 px-3.5 py-2 text-xs font-bold text-white backdrop-blur-md"
+                    >
+                      <ArrowLeft className="h-4 w-4" /> Catalogue
+                    </button>
+                    {gallery.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setDetailImgIdx((i) => (i - 1 + gallery.length) % gallery.length)}
+                          className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-black/50 p-2 text-white"
+                        >
+                          <ChevronLeft className="h-5 w-5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDetailImgIdx((i) => (i + 1) % gallery.length)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-black/50 p-2 text-white"
+                        >
+                          <ChevronRight className="h-5 w-5" />
+                        </button>
+                        <span className="absolute bottom-6 right-4 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-bold text-white">
+                          {detailImgIdx + 1} / {gallery.length}
+                        </span>
+                      </>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+
+            <div className="-mt-4 relative rounded-t-3xl bg-[#F6F3EC] px-4 pt-5 space-y-5">
+              {/* Thumbnails strip if multiple photos */}
+              {getOfferGallery(selectedOffer).length > 1 && (
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  {getOfferGallery(selectedOffer).map((p, idx) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setDetailImgIdx(idx)}
+                      className={`h-14 w-20 shrink-0 overflow-hidden rounded-xl border-2 ${
+                        idx === detailImgIdx ? "border-[#0B6B52]" : "border-transparent opacity-70"
                       }`}
                     >
-                      {lbl}
+                      {signedUrls[p] && <img src={signedUrls[p]} alt="" className="h-full w-full object-cover" />}
                     </button>
                   ))}
                 </div>
-              ) : null}
-            </div>
+              )}
 
-            {/* Dynamic Form Builder Sections */}
-            {activeSchema?.sections.map((section) => {
-              const visibleFields = section.fields.filter(isFieldVisible);
-              if (visibleFields.length === 0) return null;
-              return (
-                <div key={section.id} className="space-y-3.5 rounded-2xl border border-border bg-card p-5 shadow-xs">
+              {/* Offer title, meta & price */}
+              <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5 space-y-3">
+                <div className="flex items-start justify-between gap-3">
                   <div>
-                    <h3 className="flex items-center gap-1.5 text-base font-semibold">
-                      <Sparkles className="h-4 w-4 text-primary" />{section.title}
-                    </h3>
-                    {section.description ? <p className="text-xs text-muted-foreground">{section.description}</p> : null}
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#0B6B52]">
+                      {data.business_name}
+                    </p>
+                    <h1 className="mt-0.5 text-xl font-extrabold text-[#0E1B16]">{selectedOffer.name}</h1>
                   </div>
-                  <div className="grid gap-3.5 sm:grid-cols-2">
-                    {visibleFields.map((field) => {
-                      const val = customAnswers[field.key];
-                      const fullSpan = field.type === "textarea" || field.type === "multiselect";
+                  <div className="text-right">
+                    <p className="text-lg font-extrabold text-[#0B6B52]">
+                      {formatUsd(selectedOffer.price_cents)}
+                    </p>
+                    {selectedOffer.price_unit && selectedOffer.price_unit !== "item" && selectedOffer.price_unit !== "service" && (
+                      <p className="text-[11px] font-medium text-neutral-500">
+                        / {selectedOffer.price_unit === "night" ? "nuit" : selectedOffer.price_unit === "day" ? "jour" : selectedOffer.price_unit}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Structured metrics badges */}
+                <div className="flex flex-wrap gap-2 text-xs font-semibold text-[#0E1B16]">
+                  {getOfferAttributes(selectedOffer).view && (
+                    <span className="rounded-lg bg-[#F6F3EC] px-2.5 py-1">
+                      {getOfferAttributes(selectedOffer).view}
+                    </span>
+                  )}
+                  {getOfferAttributes(selectedOffer).surface_m2 && (
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-[#F6F3EC] px-2.5 py-1">
+                      <Maximize2 className="h-3.5 w-3.5 text-[#0B6B52]" />
+                      {getOfferAttributes(selectedOffer).surface_m2} m²
+                    </span>
+                  )}
+                  {selectedOffer.capacity && (
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-[#F6F3EC] px-2.5 py-1">
+                      <Users className="h-3.5 w-3.5 text-[#0B6B52]" />
+                      Jusqu’à {selectedOffer.capacity} pers.
+                    </span>
+                  )}
+                  {data.category === "apartment" && (
+                    <>
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-[#F6F3EC] px-2.5 py-1">
+                        <Home className="h-3.5 w-3.5 text-[#0B6B52]" />
+                        {getOfferAttributes(selectedOffer).rooms_count ?? (selectedOffer.bedrooms ?? 1) + 1} pièces
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-[#F6F3EC] px-2.5 py-1">
+                        <BedDouble className="h-3.5 w-3.5 text-[#0B6B52]" />
+                        {selectedOffer.bedrooms ?? 1} ch.
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-[#F6F3EC] px-2.5 py-1">
+                        <Bath className="h-3.5 w-3.5 text-[#0B6B52]" />
+                        {selectedOffer.bathrooms ?? 1} sdb
+                      </span>
+                    </>
+                  )}
+                  {selectedOffer.beds && (
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-[#F6F3EC] px-2.5 py-1">
+                      <BedDouble className="h-3.5 w-3.5 text-[#0B6B52]" /> {selectedOffer.beds}
+                    </span>
+                  )}
+                  {selectedOffer.duration_minutes && (
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-[#F6F3EC] px-2.5 py-1">
+                      <Clock className="h-3.5 w-3.5 text-[#0B6B52]" /> {selectedOffer.duration_minutes} min
+                    </span>
+                  )}
+                </div>
+
+                {selectedOffer.description && (
+                  <p className="text-sm leading-relaxed text-neutral-600">{selectedOffer.description}</p>
+                )}
+              </div>
+
+              {/* Full Amenities Grid */}
+              {selectedOfferAmenities.length > 0 && (
+                <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5">
+                  <h2 className="text-sm font-bold text-[#0E1B16] mb-3">Équipements & services</h2>
+                  <div className="grid grid-cols-3 gap-2.5">
+                    {selectedOfferAmenities.map((k) => {
+                      const { label, Icon } = getAmenityIcon(k);
                       return (
-                        <div key={field.id} className={fullSpan ? "sm:col-span-2" : ""}>
-                          {field.type === "checkbox" ? (
-                            <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-border p-3 text-sm">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(val)}
-                                onChange={(e) => setCustomAnswers((p) => ({ ...p, [field.key]: e.target.checked }))}
-                              />
-                              <span>
-                                {field.label} {field.required ? <span className="text-destructive">*</span> : null}
-                              </span>
-                            </label>
-                          ) : field.type === "multiselect" ? (
-                            <div className="grid gap-1.5 text-sm">
-                              <span>
-                                {field.label} {field.required ? <span className="text-destructive">*</span> : null}
-                              </span>
-                              <div className="flex flex-wrap gap-2">
-                                {(field.options ?? []).map((opt) => {
-                                  const arr = Array.isArray(val) ? (val as string[]) : [];
-                                  const checked = arr.includes(opt);
-                                  return (
-                                    <button
-                                      key={opt}
-                                      type="button"
-                                      onClick={() => {
-                                        const next = checked ? arr.filter((x) => x !== opt) : [...arr, opt];
-                                        setCustomAnswers((p) => ({ ...p, [field.key]: next }));
-                                      }}
-                                      className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
-                                        checked ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background hover:bg-muted"
-                                      }`}
-                                    >
-                                      {opt}
-                                    </button>
-                                  );
-                                })}
-                              </div>
+                        <div key={k} className="flex flex-col items-center rounded-xl bg-[#F6F3EC] p-3 text-center">
+                          <Icon className="h-5 w-5 text-[#0B6B52]" />
+                          <span className="mt-1.5 text-[11px] font-semibold text-[#0E1B16] leading-tight">
+                            {label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Interactive Options, Variants, Sides & Extras */}
+              {getOfferOptions(selectedOffer).length > 0 && (
+                <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5 space-y-3">
+                  <h2 className="text-sm font-bold text-[#0E1B16]">
+                    {data.category === "restaurant"
+                      ? "Variantes, accompagnements & suppléments"
+                      : "Options & extras"}
+                  </h2>
+                  <div className="space-y-2">
+                    {getOfferOptions(selectedOffer).map((opt) => {
+                      const qty = selectedOptsMap[opt.id] ?? 0;
+                      const isIncluded = opt.kind === "included" || opt.price_cents === 0;
+                      return (
+                        <div
+                          key={opt.id}
+                          onClick={() => !isIncluded && (opt.max_qty ?? 1) <= 1 && toggleOption(opt)}
+                          className={`flex items-center justify-between gap-3 rounded-xl border p-3 transition ${
+                            isIncluded
+                              ? "border-emerald-200 bg-[#E2F1EC]/50"
+                              : qty > 0
+                                ? "border-[#0B6B52] bg-[#E2F1EC] cursor-pointer"
+                                : "border-[#E5E2DA] bg-[#FAF8F4] cursor-pointer hover:border-[#0B6B52]/40"
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <div
+                              className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                                isIncluded || qty > 0
+                                  ? "border-[#0B6B52] bg-[#0B6B52] text-white"
+                                  : "border-neutral-300 bg-white"
+                              }`}
+                            >
+                              {(isIncluded || qty > 0) && <Check className="h-3.5 w-3.5" />}
                             </div>
-                          ) : (
-                            <label className="grid gap-1 text-sm">
-                              <span>
-                                {field.label} {field.required ? <span className="text-destructive">*</span> : null}
-                              </span>
-                              {field.type === "textarea" ? (
-                                <textarea
-                                  rows={2}
-                                  className={fieldClass}
-                                  placeholder={field.placeholder}
-                                  value={String(val ?? "")}
-                                  onChange={(e) => setCustomAnswers((p) => ({ ...p, [field.key]: e.target.value }))}
-                                />
-                              ) : field.type === "select" ? (
-                                <select
-                                  className={fieldClass}
-                                  value={String(val ?? "")}
-                                  onChange={(e) => setCustomAnswers((p) => ({ ...p, [field.key]: e.target.value }))}
-                                >
-                                  <option value="">Sélectionner…</option>
-                                  {(field.options ?? []).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
-                                </select>
-                              ) : (
-                                <input
-                                  type={field.type}
-                                  min={field.min}
-                                  max={field.max}
-                                  placeholder={field.placeholder}
-                                  className={fieldClass}
-                                  value={String(val ?? "")}
-                                  onChange={(e) => setCustomAnswers((p) => ({
-                                    ...p,
-                                    [field.key]: field.type === "number" ? (e.target.value ? Number(e.target.value) : "") : e.target.value,
-                                  }))}
-                                />
-                              )}
-                            </label>
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-[#0E1B16]">
+                                {opt.name}
+                                {opt.required && (
+                                  <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                    Obligatoire
+                                  </span>
+                                )}
+                              </p>
+                              <p className="text-xs text-neutral-500">
+                                {isIncluded
+                                  ? "Inclus sans supplément"
+                                  : `+${formatUsd(opt.price_cents)} ${priceModeLabel(opt.pricing_mode)}`}
+                              </p>
+                            </div>
+                          </div>
+
+                          {!isIncluded && (opt.max_qty ?? 1) > 1 && (
+                            <div
+                              className="flex items-center gap-2"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => stepOptionQty(opt, -1)}
+                                className="flex h-7 w-7 items-center justify-center rounded-lg border border-neutral-300 bg-white text-[#0E1B16]"
+                              >
+                                <Minus className="h-3.5 w-3.5" />
+                              </button>
+                              <span className="w-5 text-center text-xs font-bold">{qty}</span>
+                              <button
+                                type="button"
+                                onClick={() => stepOptionQty(opt, 1)}
+                                className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#0B6B52] text-white"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           )}
                         </div>
                       );
                     })}
                   </div>
                 </div>
-              );
-            })}
+              )}
 
-            {/* Personal contact section */}
-            <div className="space-y-3.5 rounded-2xl border border-border bg-card p-5 shadow-xs">
-              <h3 className="text-base font-semibold">Vos coordonnées</h3>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="grid gap-1 text-sm">
-                  <span>Nom complet *</span>
-                  <input className={fieldClass} value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="Ex. Aroman Emesthu" required />
-                </label>
-                <label className="grid gap-1 text-sm">
-                  <span>Téléphone / WhatsApp</span>
-                  <input type="tel" className={fieldClass} value={contact} onChange={(e) => setContact(e.target.value)} placeholder="+243…" />
-                </label>
-              </div>
-              <label className="grid gap-1 text-sm">
-                <span>Commentaires ou demandes particulières</span>
-                <textarea rows={2} className={fieldClass} value={specialRequests} onChange={(e) => setSpecialRequests(e.target.value)} placeholder="Précisions utiles pour l'établissement…" />
-              </label>
-            </div>
-
-            <div className="flex items-center justify-between gap-3">
-              <Button type="button" variant="outline" onClick={() => setStep(1)}>
-                <ArrowLeft className="mr-1.5 h-4 w-4" />Retour
-              </Button>
-              <Button type="button" onClick={goToSummary}>
-                Voir le récapitulatif <ArrowRight className="ml-1.5 h-4 w-4" />
-              </Button>
-            </div>
-          </section>
-        ) : null}
-
-        {/* ÉTAPE 3 — RÉCAPITULATIF COMPLET MODIFIABLE */}
-        {step === 3 ? (
-          <section className="space-y-4">
-            <div className="space-y-4 rounded-2xl border border-border bg-card p-5 shadow-xs">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-primary">Vérification avant envoi</p>
-                <h2 className="text-lg font-bold">Récapitulatif de votre demande</h2>
-              </div>
-
-              <div className="divide-y divide-border text-sm">
-                <div className="flex justify-between py-2.5">
-                  <span className="text-muted-foreground">Établissement</span>
-                  <strong className="text-right">{data.business_name}</strong>
+              {selectedOffer.conditions && (
+                <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-neutral-500">
+                    Conditions particulières
+                  </h2>
+                  <p className="mt-1.5 text-xs leading-relaxed text-neutral-600">
+                    {selectedOffer.conditions}
+                  </p>
                 </div>
+              )}
+            </div>
 
-                {selectedOffer ? (
-                  <div className="flex justify-between py-2.5">
-                    <span className="text-muted-foreground">Offre sélectionnée</span>
-                    <strong className="text-right">{selectedOffer.name}</strong>
+            {/* Bottom Fixed Action Bar */}
+            <div className="fixed inset-x-0 bottom-0 z-30 mx-auto max-w-lg border-t border-black/10 bg-white/95 p-4 backdrop-blur-md">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-medium text-neutral-500">
+                    {selectedOffer.offer_group === "room" || selectedOffer.offer_group === "listing"
+                      ? `Estimation (${nights} nuit${nights > 1 ? "s" : ""})`
+                      : "Total sélectionné"}
+                  </p>
+                  <p className="text-lg font-extrabold text-[#0B6B52]">
+                    {formatUsd(activePricing.total_cents)}
+                  </p>
+                </div>
+                {data.category === "restaurant" ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addOfferToCart(selectedOffer, selectedOptsMap);
+                      setLevel("catalog");
+                    }}
+                    className="inline-flex items-center gap-2 rounded-2xl bg-[#0B6B52] px-6 py-3.5 text-sm font-bold text-white shadow-md hover:bg-[#095944]"
+                  >
+                    <Plus className="h-4 w-4" /> Ajouter au panier
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setLevel("checkout")}
+                    className="inline-flex items-center gap-2 rounded-2xl bg-[#0B6B52] px-6 py-3.5 text-sm font-bold text-white shadow-md hover:bg-[#095944]"
+                  >
+                    Continuer <ArrowRight className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================
+            NIVEAU 3 — FINALISER LA RÉSERVATION / COMMANDE (Mockup Phone #3!)
+           ============================================================ */}
+        {level === "checkout" && (
+          <div>
+            {/* Dark Emerald Header + 3-Step Progress Indicator */}
+            <div className="bg-[#0E1B16] px-5 pb-6 pt-5 text-white">
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setLevel(data.category === "restaurant" ? "catalog" : "detail")}
+                  className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-semibold text-white/90 hover:bg-white/20"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" /> Retour
+                </button>
+                <span className="text-xs font-semibold text-emerald-300">{data.business_name}</span>
+              </div>
+
+              <h1 className="mt-4 text-center text-xl font-extrabold tracking-tight">
+                {data.category === "restaurant" && restaurantMode === "order"
+                  ? "Finaliser la commande"
+                  : "Finaliser la réservation"}
+              </h1>
+
+              {/* 3-Step Progress Indicator */}
+              <div className="mt-5 flex items-center justify-between px-2">
+                <div className="flex flex-col items-center gap-1">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#0D7A5F] text-white">
+                    <Check className="h-4 w-4" />
+                  </span>
+                  <span className="text-[11px] font-semibold text-emerald-200">Choix</span>
+                </div>
+                <div className="h-0.5 flex-1 mx-2 bg-[#0D7A5F]" />
+                <div className="flex flex-col items-center gap-1">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-xs font-extrabold text-[#0E1B16]">
+                    2
+                  </span>
+                  <span className="text-[11px] font-bold text-white">Informations</span>
+                </div>
+                <div className="h-0.5 flex-1 mx-2 bg-white/20" />
+                <div className="flex flex-col items-center gap-1">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white/15 text-xs font-bold text-white/60">
+                    3
+                  </span>
+                  <span className="text-[11px] font-medium text-white/60">Confirmation</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="-mt-3 relative rounded-t-3xl bg-[#F6F3EC] px-4 pt-5 space-y-4">
+              {submitError && (
+                <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700">
+                  {submitError}
+                </div>
+              )}
+
+              {/* Selected Offer Mini-Card (Hotel, Apartment, Beauty) */}
+              {!(data.category === "restaurant") && selectedOffer && (
+                <div className="flex items-center gap-3.5 rounded-2xl bg-white p-3.5 shadow-xs border border-black/5">
+                  <div className="h-16 w-20 shrink-0 overflow-hidden rounded-xl bg-neutral-100">
+                    {(() => {
+                      const p = getOfferGallery(selectedOffer)[0];
+                      const u = p ? signedUrls[p] : heroImageUrl;
+                      return u ? (
+                        <img src={u} alt={selectedOffer.name} className="h-full w-full object-cover" />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center bg-[#E2F1EC] text-[#0B6B52]">
+                          <Sparkles className="h-5 w-5" />
+                        </div>
+                      );
+                    })()}
                   </div>
-                ) : null}
+                  <div className="min-w-0 flex-1">
+                    <h2 className="truncate text-sm font-extrabold text-[#0E1B16]">{selectedOffer.name}</h2>
+                    <p className="text-xs text-neutral-500">
+                      {[
+                        getOfferAttributes(selectedOffer).view,
+                        getOfferAttributes(selectedOffer).surface_m2 ? `${getOfferAttributes(selectedOffer).surface_m2} m²` : "",
+                        selectedOffer.duration_minutes ? `${selectedOffer.duration_minutes} min` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" • ") || data.business_name}
+                    </p>
+                    <p className="mt-0.5 text-sm font-extrabold text-[#0B6B52]">
+                      {formatOfferPrice(selectedOffer)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLevel("catalog")}
+                    className="text-xs font-bold text-[#0B6B52] underline"
+                  >
+                    Changer
+                  </button>
+                </div>
+              )}
 
-                {data.category === "restaurant" && restaurantMode === "order" ? (
-                  <div className="space-y-1.5 py-2.5">
-                    <span className="text-muted-foreground">Articles commandés ({orderMode})</span>
-                    {cartItems.map(({ offer, quantity }) => (
-                      <div key={offer.id} className="flex justify-between text-xs">
-                        <span>{quantity} × {offer.name}</span>
-                        <strong>{money.format((offer.price_cents * quantity) / 100)}</strong>
+              {/* ---- METIER 1 & 2 : HÔTEL (Chambres) & APPARTEMENT ---- */}
+              {(selectedOffer?.offer_group === "room" || selectedOffer?.offer_group === "listing") && (
+                <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5 space-y-3.5">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-bold text-neutral-600">Date d’arrivée</label>
+                      <input
+                        type="date"
+                        value={arrival}
+                        min={todayIso(0)}
+                        onChange={(e) => {
+                          setArrival(e.target.value);
+                          if (departure <= e.target.value) {
+                            const next = new Date(e.target.value);
+                            next.setDate(next.getDate() + 1);
+                            setDeparture(next.toISOString().slice(0, 10));
+                          }
+                        }}
+                        className={`mt-1 ${inputCls}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-neutral-600">Date de départ</label>
+                      <input
+                        type="date"
+                        value={departure}
+                        min={arrival || todayIso(1)}
+                        onChange={(e) => setDeparture(e.target.value)}
+                        className={`mt-1 ${inputCls}`}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Guest Stepper (- 2 adultes +) */}
+                  <div className="flex items-center justify-between rounded-xl border border-[#DFDBD2] bg-[#FAF8F4] px-3.5 py-2.5">
+                    <div className="flex items-center gap-2.5">
+                      <Users className="h-4 w-4 text-[#0B6B52]" />
+                      <div>
+                        <p className="text-[11px] font-medium text-neutral-500">Voyageurs</p>
+                        <p className="text-sm font-bold text-[#0E1B16]">
+                          {guests} {guests > 1 ? "adultes" : "adulte"}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setGuests((g) => Math.max(1, g - 1))}
+                        className="flex h-8 w-8 items-center justify-center rounded-full border border-neutral-300 bg-white text-[#0E1B16]"
+                      >
+                        <Minus className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGuests((g) => Math.min(selectedOffer.capacity || 12, g + 1))}
+                        className="flex h-8 w-8 items-center justify-center rounded-full border border-neutral-300 bg-white text-[#0E1B16]"
+                      >
+                        <Plus className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ---- METIER HÔTEL (Espaces & Salles) ---- */}
+              {selectedOffer?.offer_group === "space" && (
+                <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5 space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-bold text-neutral-600">Date de l’événement</label>
+                      <input type="date" value={date} min={todayIso(0)} onChange={(e) => setDate(e.target.value)} className={`mt-1 ${inputCls}`} />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-neutral-600">Heure de début</label>
+                      <input type="time" value={time} onChange={(e) => setTime(e.target.value)} className={`mt-1 ${inputCls}`} />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-neutral-600">Nombre de participants</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max={selectedOffer.capacity || 500}
+                      value={guests}
+                      onChange={(e) => setGuests(Math.max(1, Number(e.target.value) || 1))}
+                      className={`mt-1 ${inputCls}`}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* ---- METIER 3 : RESTAURANT (Commande Panier ou Table) ---- */}
+              {data.category === "restaurant" && restaurantMode === "order" && (
+                <div className="space-y-4">
+                  {/* Cart items */}
+                  <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-sm font-bold text-[#0E1B16]">Votre panier ({cartSummary.totalItems})</h2>
+                      <button
+                        type="button"
+                        onClick={() => setLevel("catalog")}
+                        className="text-xs font-bold text-[#0B6B52] underline"
+                      >
+                        + Ajouter des plats
+                      </button>
+                    </div>
+                    {cartSummary.items.map(({ entry, pricing }) => (
+                      <div key={entry.key} className="flex items-center justify-between gap-3 border-t border-neutral-100 pt-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-[#0E1B16]">{entry.offer.name}</p>
+                          <p className="text-xs font-semibold text-[#0B6B52]">{formatUsd(pricing.total_cents)}</p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => updateCartQty(entry.key, -1)}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-neutral-300 bg-white"
+                          >
+                            <Minus className="h-3.5 w-3.5" />
+                          </button>
+                          <span className="w-5 text-center text-xs font-bold">{entry.qty}</span>
+                          <button
+                            type="button"
+                            onClick={() => updateCartQty(entry.key, 1)}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#0B6B52] text-white"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
-                ) : null}
 
-                {((data.category === "hotel" && hotelTab === "room") || data.category === "apartment") ? (
-                  <>
-                    <div className="flex justify-between py-2.5">
-                      <span className="text-muted-foreground">Séjour</span>
-                      <strong>{arrival} → {departure} ({nights} nuit{nights > 1 ? "s" : ""})</strong>
+                  {/* Delivery / Pickup / Dine-in mode */}
+                  <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5 space-y-3">
+                    <h2 className="text-sm font-bold text-[#0E1B16]">Mode de réception</h2>
+                    <div className="grid grid-cols-3 gap-2">
+                      {[
+                        { id: "delivery", label: "Livraison" },
+                        { id: "pickup", label: "Retrait" },
+                        { id: "dine_in", label: "Sur place" },
+                      ].map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setOrderFulfillment(m.id as typeof orderFulfillment)}
+                          className={`rounded-xl border py-2.5 text-xs font-bold transition ${
+                            orderFulfillment === m.id
+                              ? "border-[#0B6B52] bg-[#E2F1EC] text-[#0B6B52]"
+                              : "border-neutral-200 bg-[#FAF8F4] text-neutral-700"
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
                     </div>
-                  </>
-                ) : (data.category !== "restaurant" || restaurantMode === "reservation") ? (
-                  <div className="flex justify-between py-2.5">
-                    <span className="text-muted-foreground">Date & heure</span>
-                    <strong>{date}{time ? ` à ${time}` : ""}</strong>
+                    {orderFulfillment === "delivery" && (
+                      <div>
+                        <label className="text-xs font-bold text-neutral-600">Adresse de livraison *</label>
+                        <input
+                          value={deliveryAddress}
+                          onChange={(e) => setDeliveryAddress(e.target.value)}
+                          placeholder="Commune, avenue, numéro, repère..."
+                          className={`mt-1 ${inputCls}`}
+                        />
+                      </div>
+                    )}
                   </div>
-                ) : null}
+                </div>
+              )}
 
-                <div className="flex justify-between py-2.5">
-                  <span className="text-muted-foreground">Client</span>
-                  <strong>{customerName}{contact ? ` · ${contact}` : ""}</strong>
+              {data.category === "restaurant" && restaurantMode === "table" && (
+                <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5 space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-bold text-[#0E1B16]">Réserver une table</h2>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRestaurantMode("order");
+                        setLevel("catalog");
+                      }}
+                      className="text-xs font-bold text-[#0B6B52] underline"
+                    >
+                      Voir le menu
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-bold text-neutral-600">Date</label>
+                      <input type="date" value={date} min={todayIso(0)} onChange={(e) => setDate(e.target.value)} className={`mt-1 ${inputCls}`} />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-neutral-600">Couverts</label>
+                      <div className="mt-1 flex items-center justify-between rounded-xl border border-[#DFDBD2] bg-white px-3 py-2">
+                        <button type="button" onClick={() => setGuests((g) => Math.max(1, g - 1))}><Minus className="h-4 w-4" /></button>
+                        <span className="text-sm font-bold">{guests} pers.</span>
+                        <button type="button" onClick={() => setGuests((g) => Math.min(30, g + 1))}><Plus className="h-4 w-4" /></button>
+                      </div>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-neutral-600">Horaire souhaité</label>
+                    <div className="mt-2 grid grid-cols-4 gap-2">
+                      {TABLE_TIME_SLOTS.map((slot) => (
+                        <button
+                          key={slot}
+                          type="button"
+                          onClick={() => setTime(slot)}
+                          className={`rounded-xl py-2 text-xs font-bold transition ${
+                            time === slot
+                              ? "bg-[#0B6B52] text-white"
+                              : "bg-[#FAF8F4] text-neutral-700 border border-neutral-200"
+                          }`}
+                        >
+                          {slot}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ---- METIER 4 : SALON DE BEAUTÉ (Spécialiste + Date + Créneaux) ---- */}
+              {data.category === "beauty" && (
+                <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5 space-y-4">
+                  {/* Specialist cards */}
+                  {(data.staff?.length ?? 0) > 0 && (
+                    <div>
+                      <label className="text-xs font-bold text-neutral-600">Choix du spécialiste</label>
+                      <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
+                        <button
+                          type="button"
+                          onClick={() => setStaffId("")}
+                          className={`shrink-0 rounded-xl border px-3.5 py-2.5 text-left text-xs font-bold transition ${
+                            staffId === ""
+                              ? "border-[#0B6B52] bg-[#E2F1EC] text-[#0B6B52]"
+                              : "border-neutral-200 bg-[#FAF8F4] text-neutral-700"
+                          }`}
+                        >
+                          <p>Indifférent</p>
+                          <p className="text-[10px] font-normal opacity-75">Premier dispo</p>
+                        </button>
+                        {data.staff?.map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => setStaffId(st.id)}
+                            className={`shrink-0 rounded-xl border px-3.5 py-2.5 text-left text-xs font-bold transition ${
+                              staffId === st.id
+                                ? "border-[#0B6B52] bg-[#E2F1EC] text-[#0B6B52]"
+                                : "border-neutral-200 bg-[#FAF8F4] text-neutral-700"
+                            }`}
+                          >
+                            <p>{st.label}</p>
+                            {st.specialty && (
+                              <p className="text-[10px] font-normal opacity-75">{st.specialty}</p>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="text-xs font-bold text-neutral-600">Date du rendez-vous</label>
+                    <input type="date" value={date} min={todayIso(0)} onChange={(e) => setDate(e.target.value)} className={`mt-1 ${inputCls}`} />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-neutral-600">Créneau horaire</label>
+                    <div className="mt-2 grid grid-cols-4 gap-2">
+                      {SALON_TIME_SLOTS.map((slot) => (
+                        <button
+                          key={slot}
+                          type="button"
+                          onClick={() => setTime(slot)}
+                          className={`rounded-xl py-2 text-xs font-bold transition ${
+                            time === slot
+                              ? "bg-[#0B6B52] text-white shadow-xs"
+                              : "bg-[#FAF8F4] text-neutral-700 border border-neutral-200 hover:border-[#0B6B52]/40"
+                          }`}
+                        >
+                          {slot}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Options & Extras toggleable right in Checkout (Mockup Phone #3!) */}
+              {data.category !== "restaurant" && getOfferOptions(selectedOffer).filter((o) => o.kind !== "included" && o.price_cents > 0).length > 0 && (
+                <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5 space-y-2.5">
+                  <h2 className="text-sm font-bold text-[#0E1B16]">
+                    Options et extras <span className="text-xs font-normal text-neutral-500">(facultatif)</span>
+                  </h2>
+                  {getOfferOptions(selectedOffer)
+                    .filter((o) => o.kind !== "included" && o.price_cents > 0)
+                    .map((opt) => {
+                      const active = (selectedOptsMap[opt.id] ?? 0) > 0;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => toggleOption(opt)}
+                          className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left transition ${
+                            active
+                              ? "border-[#0B6B52] bg-[#E2F1EC]"
+                              : "border-[#E5E2DA] bg-[#FAF8F4]"
+                          }`}
+                        >
+                          <span
+                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                              active ? "border-[#0B6B52] bg-[#0B6B52] text-white" : "border-neutral-300 bg-white"
+                            }`}
+                          >
+                            {active && <Check className="h-3.5 w-3.5" />}
+                          </span>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-bold text-[#0E1B16]">{opt.name}</p>
+                            <p className="text-xs text-neutral-500">
+                              +{formatUsd(opt.price_cents)} {priceModeLabel(opt.pricing_mode)}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                </div>
+              )}
+
+              {/* Vos informations */}
+              <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5 space-y-3">
+                <h2 className="text-sm font-bold text-[#0E1B16]">Vos informations</h2>
+                <div className="relative">
+                  <User className="pointer-events-none absolute left-3.5 top-3.5 h-4 w-4 text-neutral-400" />
+                  <input
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="Nom complet *"
+                    className={`${inputCls} pl-10`}
+                  />
+                </div>
+                <div className="relative">
+                  <Phone className="pointer-events-none absolute left-3.5 top-3.5 h-4 w-4 text-neutral-400" />
+                  <input
+                    value={customerPhone}
+                    onChange={(e) => {
+                      setCustomerPhone(e.target.value);
+                      setPaymentPhone(e.target.value);
+                    }}
+                    placeholder="Numéro WhatsApp (ex. +243 81 234 56 78) *"
+                    className={`${inputCls} pl-10`}
+                  />
                 </div>
 
-                {Object.entries(customAnswers)
-                  .filter(([, v]) => v !== "" && v !== undefined && v !== null && (!Array.isArray(v) || v.length > 0))
-                  .map(([k, v]) => (
-                    <div key={k} className="flex justify-between py-2">
-                      <span className="capitalize text-muted-foreground">{k.replace(/_/g, " ")}</span>
-                      <strong className="text-right">
-                        {Array.isArray(v) ? v.join(", ") : typeof v === "boolean" ? (v ? "Oui" : "Non") : String(v)}
-                      </strong>
-                    </div>
-                  ))}
-
-                {specialRequests ? (
-                  <div className="flex justify-between gap-4 py-2.5">
-                    <span className="text-muted-foreground">Commentaires</span>
-                    <span className="text-right text-xs">{specialRequests}</span>
+                {/* Extra dynamic Form Builder fields */}
+                {extraFormFields.map((field) => (
+                  <div key={field.id}>
+                    <label className="text-xs font-bold text-neutral-600">
+                      {field.label} {field.required ? "*" : ""}
+                    </label>
+                    {field.type === "select" && field.options?.length ? (
+                      <select
+                        value={customAnswers[field.id] ?? ""}
+                        onChange={(e) => setCustomAnswers((prev) => ({ ...prev, [field.id]: e.target.value }))}
+                        className={`mt-1 ${inputCls}`}
+                      >
+                        <option value="">Choisir...</option>
+                        {field.options.map((o) => (
+                          <option key={o} value={o}>{o}</option>
+                        ))}
+                      </select>
+                    ) : field.type === "textarea" ? (
+                      <textarea
+                        rows={2}
+                        value={customAnswers[field.id] ?? ""}
+                        onChange={(e) => setCustomAnswers((prev) => ({ ...prev, [field.id]: e.target.value }))}
+                        placeholder={field.placeholder ?? ""}
+                        className={`mt-1 ${inputCls}`}
+                      />
+                    ) : (
+                      <input
+                        type={field.type === "number" ? "number" : "text"}
+                        value={customAnswers[field.id] ?? ""}
+                        onChange={(e) => setCustomAnswers((prev) => ({ ...prev, [field.id]: e.target.value }))}
+                        placeholder={field.placeholder ?? ""}
+                        className={`mt-1 ${inputCls}`}
+                      />
+                    )}
                   </div>
-                ) : null}
+                ))}
 
-                {estimatedTotalCents > 0 ? (
-                  <div className="flex items-center justify-between pt-3 text-base">
-                    <span className="font-semibold">Total estimé</span>
-                    <strong className="text-primary">{money.format(estimatedTotalCents / 100)}</strong>
-                  </div>
-                ) : null}
+                <textarea
+                  rows={2}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Demande particulière ou commentaire (facultatif)"
+                  className={inputCls}
+                />
               </div>
 
-              {selectedOffer?.conditions ? (
-                <p className="rounded-xl bg-muted/60 p-3 text-xs text-muted-foreground">
-                  Conditions : {selectedOffer.conditions}
-                </p>
-              ) : null}
-
-              <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <ShieldCheck className="h-4 w-4 text-primary" />
-                Cette étape enregistre une demande structurée auprès de l’établissement (confirmation et paiement traités séparément).
-              </p>
-            </div>
-
-            <div className="flex items-center justify-between gap-3">
-              <Button type="button" variant="outline" onClick={() => setStep(2)}>
-                <ArrowLeft className="mr-1.5 h-4 w-4" />Modifier mes informations
-              </Button>
-              <Button type="button" disabled={submitting} onClick={() => void confirmAndSubmit()}>
-                {submitting ? "Envoi en cours…" : "Confirmer ma demande"}
-              </Button>
-            </div>
-          </section>
-        ) : null}
-
-        {/* ÉTAPE 4 — CONFIRMATION & PAIEMENT MOBILE MONEY (SI REQUIS) */}
-        {step === 4 && submitResult ? (
-          <section className="space-y-4">
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-6 text-center dark:border-emerald-900 dark:bg-emerald-950/30">
-              <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-600" />
-              <h2 className="mt-3 text-lg font-bold">Demande enregistrée !</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Référence : <strong className="font-mono text-foreground">{submitResult.reference}</strong>
-              </p>
-              <p className="mt-2 text-xs text-muted-foreground">
-                {submitResult.payment_required
-                  ? "Votre demande est enregistrée. Finalisez l'étape Mobile Money ci-dessous pour régler le montant demandé."
-                  : "Votre demande a été transmise à l’établissement. Vous recevrez la confirmation directement sur WhatsApp."}
-              </p>
-            </div>
-
-            {submitResult.payment_required && submitResult.payment_intent_id ? (
-              <div className="space-y-4 rounded-2xl border border-border bg-card p-5 shadow-xs">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <CreditCard className="h-5 w-5 text-primary" />
-                    <h3 className="text-base font-semibold">Paiement Mobile Money</h3>
-                  </div>
-                  <span className="rounded-full bg-primary/10 px-3 py-1 text-sm font-bold text-primary">
-                    {money.format(submitResult.payment_amount_cents / 100)}
-                  </span>
-                </div>
-
-                {!paymentState ? (
-                  <div className="space-y-3.5">
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <label className="grid gap-1 text-sm">
-                        <span>Pays</span>
-                        <select className={fieldClass} value={payCountry} onChange={(e) => setPayCountry(e.target.value)}>
-                          <option value="CD">RD Congo (CD)</option>
-                          <option value="CG">Congo-Brazzaville (CG)</option>
-                          <option value="CI">Côte d’Ivoire (CI)</option>
-                          <option value="CM">Cameroun (CM)</option>
-                          <option value="SN">Sénégal (SN)</option>
-                          <option value="KE">Kenya (KE)</option>
-                        </select>
-                      </label>
-                      <label className="grid gap-1 text-sm">
-                        <span>Opérateur Mobile Money</span>
-                        <select className={fieldClass} value={payOperator} onChange={(e) => setPayOperator(e.target.value)}>
-                          {allowedOperators.map((op) => (
-                            <option key={op.id} value={op.id}>{op.label}</option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-                    <label className="grid gap-1 text-sm">
-                      <span>Numéro Mobile Money *</span>
-                      <input type="tel" className={fieldClass} value={payPhone} onChange={(e) => setPayPhone(e.target.value)} placeholder="+243 81 000 0000" />
-                    </label>
-                    <Button type="button" className="w-full" disabled={payBusy} onClick={() => void initiateMobileMoney()}>
-                      {payBusy ? "Initiation en cours…" : `Payer ${money.format(submitResult.payment_amount_cents / 100)} par Mobile Money`}
-                    </Button>
-                    <p className="text-[11px] text-muted-foreground">
-                      Le statut passera à « Payé » uniquement après confirmation serveur du prestataire Mobile Money.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-3 rounded-xl border border-primary/20 bg-primary/5 p-4 text-sm">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-medium uppercase text-muted-foreground">Statut transaction</span>
-                      <strong className="text-xs text-primary">
-                        {PAYMENT_STATUS_LABELS[paymentState.status] ?? paymentState.status}
-                      </strong>
-                    </div>
-                    {paymentState.ussd_code ? (
-                      <div className="rounded-lg bg-background p-3 text-center">
-                        <p className="text-xs text-muted-foreground">Code USSD à composer</p>
-                        <p className="mt-1 font-mono text-2xl font-bold tracking-wider">{paymentState.ussd_code}</p>
+              {/* Financial Recap (Mockup Phone #3!) */}
+              <div className="rounded-2xl bg-white p-4 shadow-xs border border-black/5 space-y-2">
+                <h2 className="text-sm font-bold text-[#0E1B16]">Récapitulatif</h2>
+                {data.category === "restaurant" && restaurantMode === "order" ? (
+                  <>
+                    {cartSummary.items.map(({ entry, pricing }) => (
+                      <div key={entry.key} className="flex items-center justify-between text-xs text-neutral-600">
+                        <span>{entry.offer.name} × {entry.qty}</span>
+                        <span className="font-bold text-[#0E1B16]">{formatUsd(pricing.total_cents)}</span>
                       </div>
-                    ) : null}
-                    <p className="text-xs text-foreground">{paymentState.instructions}</p>
-                    <Button type="button" variant="outline" size="sm" className="w-full" disabled={payBusy} onClick={() => void refreshPaymentStatus()}>
-                      <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${payBusy ? "animate-spin" : ""}`} />
-                      Vérifier le statut du paiement
-                    </Button>
+                    ))}
+                    <div className="flex items-center justify-between border-t border-neutral-100 pt-2.5 text-base font-extrabold text-[#0E1B16]">
+                      <span>Total à payer</span>
+                      <span className="text-[#0B6B52]">{formatUsd(cartSummary.totalCents)}</span>
+                    </div>
+                  </>
+                ) : data.category === "restaurant" && restaurantMode === "table" ? (
+                  <p className="text-xs text-neutral-600">
+                    Table pour <strong>{guests} personne(s)</strong> le <strong>{date}</strong> à <strong>{time}</strong> — réservation gratuite.
+                  </p>
+                ) : (
+                  <>
+                    {activePricing.lines.map((line, idx) => (
+                      <div key={idx} className="flex items-center justify-between text-xs text-neutral-600">
+                        <span>{line.label}</span>
+                        <span className="font-bold text-[#0E1B16]">{formatUsd(line.amount_cents)}</span>
+                      </div>
+                    ))}
+                    <div className="flex items-center justify-between border-t border-neutral-100 pt-2.5 text-base font-extrabold text-[#0E1B16]">
+                      <span>Total à payer</span>
+                      <span className="text-[#0B6B52]">{formatUsd(activePricing.total_cents)}</span>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Primary CTA */}
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleConfirmSubmission()}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0B6B52] py-4 text-sm font-extrabold text-white shadow-lg hover:bg-[#095944] disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-5 w-5" />
+                {submitting
+                  ? "Validation en cours..."
+                  : data.category === "restaurant" && restaurantMode === "order"
+                    ? "Confirmer la commande"
+                    : "Confirmer la réservation"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================
+            NIVEAU 4 — CONFIRMATION & PAIEMENT MOBILE MONEY
+           ============================================================ */}
+        {level === "confirmed" && result && (
+          <div>
+            <div className="bg-[#0E1B16] px-5 pb-7 pt-6 text-white text-center">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#0D7A5F] text-white shadow-lg">
+                <CheckCircle2 className="h-8 w-8" />
+              </div>
+              <h1 className="mt-3 text-xl font-extrabold">Demande enregistrée !</h1>
+              <p className="mt-1 text-xs text-emerald-200">
+                Référence : <span className="font-mono font-bold text-white">{result.reference}</span>
+              </p>
+            </div>
+
+            <div className="-mt-4 relative rounded-t-3xl bg-[#F6F3EC] px-4 pt-5 space-y-4">
+              <div className="rounded-2xl bg-white p-5 shadow-xs border border-black/5 space-y-2.5">
+                <div className="flex items-center justify-between text-xs text-neutral-500">
+                  <span>Établissement</span>
+                  <span className="font-bold text-[#0E1B16]">{data.business_name}</span>
+                </div>
+                <div className="flex items-center justify-between text-xs text-neutral-500">
+                  <span>Client</span>
+                  <span className="font-bold text-[#0E1B16]">{customerName}</span>
+                </div>
+                {result.total_cents > 0 && (
+                  <div className="flex items-center justify-between border-t border-neutral-100 pt-2.5 text-sm font-extrabold">
+                    <span>Total validé</span>
+                    <span className="text-[#0B6B52]">{formatUsd(result.total_cents)}</span>
                   </div>
                 )}
               </div>
-            ) : null}
-          </section>
-        ) : null}
+
+              {/* Mobile Money Payment Module if required/enabled */}
+              {result.payment_required && result.payment_intent_id && (
+                <div className="rounded-2xl bg-white p-5 shadow-xs border border-[#0B6B52]/20 space-y-4">
+                  <div className="flex items-center gap-2">
+                    <CreditCard className="h-5 w-5 text-[#0B6B52]" />
+                    <h2 className="text-sm font-extrabold text-[#0E1B16]">
+                      Paiement Mobile Money ({formatUsd(result.payment_amount_cents)})
+                    </h2>
+                  </div>
+
+                  {!paymentState ? (
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        {MOBILE_MONEY_OPERATORS.map((op) => (
+                          <button
+                            key={op.id}
+                            type="button"
+                            onClick={() => setPaymentOperator(op.id)}
+                            className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition ${
+                              paymentOperator === op.id
+                                ? "border-[#0B6B52] bg-[#E2F1EC] text-[#0B6B52]"
+                                : "border-neutral-200 bg-[#FAF8F4] text-neutral-700"
+                            }`}
+                          >
+                            {op.label}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        value={paymentPhone}
+                        onChange={(e) => setPaymentPhone(e.target.value)}
+                        placeholder="Numéro Mobile Money"
+                        className={inputCls}
+                      />
+                      <button
+                        type="button"
+                        disabled={paymentBusy}
+                        onClick={() => void initiateMobileMoney()}
+                        className="w-full rounded-xl bg-[#0B6B52] py-3 text-xs font-extrabold text-white hover:bg-[#095944] disabled:opacity-50"
+                      >
+                        {paymentBusy ? "Initiation..." : "Payer maintenant via Mobile Money"}
+                      </button>
+                    </>
+                  ) : (
+                    <div className="space-y-3 rounded-xl bg-[#FAF8F4] p-4 border border-neutral-200">
+                      <p className="text-xs font-bold text-[#0B6B52]">
+                        {PAYMENT_STATUS_LABELS[paymentState.status] ?? paymentState.status}
+                      </p>
+                      <p className="text-xs text-neutral-700">{paymentState.instructions}</p>
+                      {paymentState.ussd_code && (
+                        <p className="rounded-lg bg-white px-3 py-2 font-mono text-xs font-bold text-[#0E1B16] border">
+                          Code USSD : {paymentState.ussd_code}
+                        </p>
+                      )}
+                      {paymentState.status !== "paid" && (
+                        <button
+                          type="button"
+                          disabled={paymentBusy}
+                          onClick={() => void refreshPaymentStatus()}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#0B6B52] px-3.5 py-2 text-xs font-bold text-[#0B6B52]"
+                        >
+                          <RefreshCw className={`h-3.5 w-3.5 ${paymentBusy ? "animate-spin" : ""}`} />
+                          Vérifier la confirmation serveur
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="rounded-2xl bg-[#E2F1EC] p-4 text-center text-xs font-medium text-[#0B6B52]">
+                Vous pouvez fermer cette fenêtre et retourner sur WhatsApp. L’établissement a reçu votre demande dans son tableau de bord NEXORA.
+              </div>
+            </div>
+          </div>
+        )}
       </div>
-    </main>
+    </div>
   );
 }

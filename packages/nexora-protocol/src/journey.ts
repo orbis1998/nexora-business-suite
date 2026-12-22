@@ -21,15 +21,67 @@ export type CommunicationChannel = "whatsapp_text" | "voice_note" | "voice_call"
 
 export type OfferGroup = "room" | "space" | "menu" | "listing" | "service" | "";
 
+export type OfferOptionKind = "included" | "extra" | "variant" | "side";
+export type OptionPricingMode = "fixed" | "per_night" | "per_guest_night" | "per_guest" | "per_item";
+
+export type OfferOption = {
+  id: string;
+  name: string;
+  description?: string;
+  kind: OfferOptionKind;
+  price_cents: number;
+  pricing_mode: OptionPricingMode;
+  required?: boolean;
+  min_qty?: number;
+  max_qty?: number;
+  icon?: string;
+};
+
+export type OfferAttributes = {
+  surface_m2?: number;
+  view?: string;
+  rooms_count?: number;
+  has_ac?: boolean;
+  has_wifi?: boolean;
+  has_pool?: boolean;
+  has_breakfast?: boolean;
+  has_kitchen?: boolean;
+  has_parking?: boolean;
+  has_balcony?: boolean;
+  has_tv?: boolean;
+  has_generator?: boolean;
+  has_security?: boolean;
+  pets_allowed?: boolean;
+  prep_minutes?: number;
+  spicy_level?: string;
+};
+
+export const STANDARD_AMENITIES: { key: keyof OfferAttributes; label: string; domains: string[] }[] = [
+  { key: "has_ac", label: "Climatisation", domains: ["hotel", "apartment"] },
+  { key: "has_wifi", label: "Wi-Fi", domains: ["hotel", "apartment", "beauty", "restaurant"] },
+  { key: "has_pool", label: "Piscine", domains: ["hotel", "apartment"] },
+  { key: "has_breakfast", label: "Petit déjeuner", domains: ["hotel"] },
+  { key: "has_kitchen", label: "Cuisine équipée", domains: ["apartment"] },
+  { key: "has_parking", label: "Parking", domains: ["hotel", "apartment", "restaurant", "beauty"] },
+  { key: "has_balcony", label: "Balcon / Terrasse", domains: ["hotel", "apartment"] },
+  { key: "has_tv", label: "TV écran plat", domains: ["hotel", "apartment"] },
+  { key: "has_generator", label: "Groupe électrogène", domains: ["hotel", "apartment"] },
+  { key: "has_security", label: "Sécurité 24h/24", domains: ["hotel", "apartment"] },
+];
+
 export type UnifiedCatalogOffer = {
   id: string;
   offer_kind: "menu_item" | "room_type" | "hotel_space" | "listing" | "beauty_service";
   offer_group: OfferGroup;
+  subcategory?: string;
   name: string;
   category: string;
   description: string;
   image_path: string;
+  gallery_paths?: string[];
   price_cents: number;
+  weekly_cents?: number | null;
+  deposit_cents?: number | null;
   max_price_cents?: number | null;
   price_unit: string;
   capacity?: number | null;
@@ -39,9 +91,98 @@ export type UnifiedCatalogOffer = {
   duration_minutes?: number | null;
   space_type?: string;
   amenities?: string[];
+  structured_attributes?: OfferAttributes;
+  offer_options?: OfferOption[];
   conditions?: string;
   available: boolean;
 };
+
+export type SelectedOptionInput = {
+  id: string;
+  quantity?: number;
+};
+
+export type PriceLine = {
+  label: string;
+  detail?: string;
+  amount_cents: number;
+};
+
+export type PricingBreakdown = {
+  base_cents: number;
+  options_cents: number;
+  total_cents: number;
+  lines: PriceLine[];
+};
+
+/**
+ * Calcule le détail ligne par ligne d'une réservation ou d'une commande (miroir exact de nexora_compute_options_cents en SQL).
+ */
+export function calculateBookingPrice(input: {
+  offer: Pick<UnifiedCatalogOffer, "name" | "price_cents" | "price_unit" | "offer_options">;
+  nights?: number;
+  guests?: number;
+  quantity?: number;
+  selectedOptions?: SelectedOptionInput[];
+}): PricingBreakdown {
+  const nights = Math.max(Math.round(input.nights ?? 1), 1);
+  const guests = Math.max(Math.round(input.guests ?? 1), 1);
+  const quantity = Math.max(Math.round(input.quantity ?? 1), 1);
+  const isNightly = input.offer.price_unit === "night";
+  const baseUnits = isNightly ? nights : quantity;
+  const baseCents = Math.max(0, input.offer.price_cents) * baseUnits;
+  const lines: PriceLine[] = [
+    {
+      label: isNightly
+        ? `${input.offer.name} (${nights} nuit${nights > 1 ? "s" : ""})`
+        : quantity > 1
+          ? `${input.offer.name} (×${quantity})`
+          : input.offer.name,
+      amount_cents: baseCents,
+    },
+  ];
+
+  const catalogOpts = Array.isArray(input.offer.offer_options) ? input.offer.offer_options : [];
+  let optionsCents = 0;
+
+  for (const sel of input.selectedOptions ?? []) {
+    const opt = catalogOpts.find((o) => o.id === sel.id);
+    if (!opt) continue;
+    const qty = Math.max(Math.round(sel.quantity ?? 1), 1);
+    if (opt.kind === "included") {
+      lines.push({ label: `${opt.name} (inclus)`, amount_cents: 0 });
+      continue;
+    }
+    const unit = Math.max(0, opt.price_cents);
+    let lineCents = unit * qty;
+    let detail = qty > 1 ? `×${qty}` : undefined;
+    if (opt.pricing_mode === "per_night") {
+      lineCents = unit * nights * qty;
+      detail = `${nights} nuit${nights > 1 ? "s" : ""}`;
+    } else if (opt.pricing_mode === "per_guest_night") {
+      lineCents = unit * guests * nights * qty;
+      detail = `${guests} pers. × ${nights} nuit${nights > 1 ? "s" : ""}`;
+    } else if (opt.pricing_mode === "per_guest") {
+      lineCents = unit * guests * qty;
+      detail = `${guests} pers.`;
+    } else if (opt.pricing_mode === "per_item" && quantity > 1) {
+      lineCents = unit * quantity * qty;
+      detail = `×${quantity * qty}`;
+    }
+    optionsCents += lineCents;
+    lines.push({
+      label: detail ? `${opt.name} (${detail})` : opt.name,
+      amount_cents: lineCents,
+    });
+  }
+
+  return {
+    base_cents: baseCents,
+    options_cents: optionsCents,
+    total_cents: baseCents + optionsCents,
+    lines,
+  };
+}
 
 export type FormFieldType =
   | "text"

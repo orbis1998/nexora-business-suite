@@ -1,10 +1,11 @@
 /** Converts a NEXORA presentation into the OpenWA 5.15.1 interactive document. It does not search or book. */
 
 export type Choice = { key: string; label: string };
+export type UrlChoice = { type: "url"; label: string; url: string };
 
 export type AiPresentation =
   | { kind: "text"; body: string }
-  | { kind: "buttons"; conversationId: string; body: string; footer?: string; choices: Choice[] }
+  | { kind: "buttons"; conversationId: string; body: string; footer?: string; choices?: Choice[]; urlChoices?: UrlChoice[] }
   | {
       kind: "list";
       conversationId: string;
@@ -29,7 +30,7 @@ export type AiPresentation =
       kind: "carousel";
       conversationId: string;
       body: string;
-      cards: { body: string; imageUrl: string; choices: Choice[] }[];
+      cards: { body: string; imageUrl: string; choices?: Choice[]; urlChoices?: UrlChoice[] }[];
     }
   | {
       kind: "booking";
@@ -55,6 +56,7 @@ export type RenderedMessage =
   | { mode: "interactive"; content: InteractiveDocument; followUp?: string };
 
 type ReplyAction = { type: "reply"; id: string; label: string };
+type LinkAction = { type: "url"; label: string; url: string };
 
 export function replyId(conversationId: string, key: string): string {
   const conversation = conversationId.replace(/[^a-zA-Z0-9]/g, "");
@@ -74,6 +76,22 @@ function replies(conversationId: string, choices: Choice[]): ReplyAction[] {
     used.add(id);
     return { type: "reply" as const, id, label };
   });
+}
+
+function urlActions(choices: UrlChoice[]): LinkAction[] {
+  if (choices.length === 0) throw new Error("Au moins un lien est requis");
+  return choices.map((choice) => {
+    const label = choice.label.trim();
+    const url = choice.url.trim();
+    if (!label) throw new Error("Libellé de lien requis");
+    if (!/^https?:\/\/.+/i.test(url)) throw new Error("URL HTTP(S) invalide");
+    return { type: "url" as const, label, url };
+  });
+}
+
+function resolveCardActions(conversationId: string, choices?: Choice[], urlChoices?: UrlChoice[]): (ReplyAction | LinkAction)[] {
+  if (urlChoices && urlChoices.length > 0) return urlActions(urlChoices);
+  return replies(conversationId, choices ?? []);
 }
 
 function httpsImage(value: string): string {
@@ -98,7 +116,7 @@ export function renderInteractive(message: AiPresentation): RenderedMessage {
         version: 1,
         body: required(message.body),
         ...(message.footer ? { footer: message.footer } : {}),
-        actions: replies(message.conversationId, message.choices),
+        actions: resolveCardActions(message.conversationId, message.choices, message.urlChoices),
       },
     };
   }
@@ -167,7 +185,7 @@ export function renderInteractive(message: AiPresentation): RenderedMessage {
         cards: message.cards.map((card) => ({
           body: required(card.body),
           header: { type: "image" as const, source: httpsImage(card.imageUrl) },
-          actions: replies(message.conversationId, card.choices),
+          actions: resolveCardActions(message.conversationId, card.choices, card.urlChoices),
         })),
       },
     };
