@@ -451,6 +451,29 @@ export async function groundedLiveReply(input: {
       .filter((row): row is UnifiedCatalogOffer => Boolean(row && row.available));
   }
 
+  async function loadCoverPath(businessId: string): Promise<string | null> {
+    try {
+      const rows = await input.loadDetails("get_public_business_media", businessId);
+      const cover = rows.find((row) => row["is_cover"] === true && row["media_type"] !== "video" && typeof row["object_path"] === "string")
+        ?? rows.find((row) => row["media_type"] !== "video" && typeof row["object_path"] === "string" && row["object_path"]);
+      return cover && typeof cover["object_path"] === "string" ? cover["object_path"] : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function businessCard(business: ApprovedEstablishment) {
+    const coverPath = await loadCoverPath(business.id);
+    return {
+      id: business.id,
+      name: business.name,
+      city: business.city,
+      commune: business.commune,
+      category: business.category,
+      cover_path: coverPath,
+    };
+  }
+
   // Direct deterministic transition when the customer explicitly selected an offer (carousel button / list row)
   if (decodedOfferId) {
     const boundBusiness = input.catalog.find((b) => b.id === journey.business_id)
@@ -716,7 +739,7 @@ export async function groundedLiveReply(input: {
           prefilledData: journey.prefilled_data,
           journey,
           offers: [],
-          businesses: [],
+          businesses: [await businessCard(business)],
           interactiveMode: "form",
         };
       }
@@ -755,7 +778,6 @@ export async function groundedLiveReply(input: {
         }
 
         // Phase 2 — Open the NEXORA Web App catalog DIRECTLY (photos, options, pricing, booking).
-        // Do NOT trap the client in WhatsApp lists/carousels that never open the real booking UI.
         journey = transitionJourney(journey, { type: "FORM_OPENED" });
         const intro = activeOfferGroup === "space"
           ? `Avec plaisir ! Ouvrez le catalogue de *${business.name}* pour voir les espaces, photos et tarifs, puis finaliser votre réservation.`
@@ -780,7 +802,7 @@ export async function groundedLiveReply(input: {
           prefilledData: journey.prefilled_data,
           journey,
           offers: [],
-          businesses: [{ id: business.id, name: business.name, city: business.city, commune: business.commune, category: business.category, cover_path: null }],
+          businesses: [await businessCard(business)],
           interactiveMode: "form",
         };
       }
@@ -803,7 +825,7 @@ export async function groundedLiveReply(input: {
         prefilledData: journey.prefilled_data,
         journey,
         offers: [],
-        businesses: [{ id: business.id, name: business.name, city: business.city, commune: business.commune, category: business.category, cover_path: null }],
+        businesses: [await businessCard(business)],
         interactiveMode: "form",
       };
     }
@@ -896,18 +918,10 @@ export async function groundedLiveReply(input: {
     };
   }
 
-  const rawBusinesses = (intent === "discover" || intent === "details" || intent === "availability" || wantsMedia) && found.length > 0
+  const rawBusinesses = (intent === "discover" || intent === "details" || intent === "availability" || wantsMedia || formBusinessId) && found.length > 0
     ? found.slice(0, 6)
     : [];
-  const businesses = await Promise.all(rawBusinesses.map(async ({ id, name, city, commune, category }) => {
-    let coverPath: string | null = null;
-    try {
-      const rows = await input.loadDetails("get_public_business_media", id);
-      const image = rows.find((row) => row["media_type"] !== "video" && typeof row["object_path"] === "string" && row["object_path"]);
-      if (image && typeof image["object_path"] === "string") coverPath = image["object_path"];
-    } catch { /* cover optional */ }
-    return { id, name, city, commune, category, cover_path: coverPath };
-  }));
+  const businesses = await Promise.all(rawBusinesses.map((b) => businessCard(b)));
   if (!wantsMedia && businesses.length === 1 && businesses[0]) {
     const solo = found[0];
     if (solo) {

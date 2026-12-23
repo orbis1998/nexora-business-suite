@@ -599,16 +599,20 @@ function BookingEnginePage() {
         submitSelectedOptions = Object.entries(agg).map(([id, quantity]) => ({ id, quantity }));
       }
 
+      const specialRequests = [
+        notes.trim(),
+        isRestaurantOrder && deliveryAddress.trim() ? `Livraison : ${deliveryAddress.trim()}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
       const payload: Record<string, unknown> = {
         customer_name: customerName.trim(),
         phone: customerPhone.trim(),
+        contact: customerPhone.trim(),
         guests,
-        notes: [
-          notes.trim(),
-          isRestaurantOrder && deliveryAddress.trim() ? `Livraison : ${deliveryAddress.trim()}` : "",
-        ]
-          .filter(Boolean)
-          .join(" · "),
+        notes: specialRequests,
+        special_requests: specialRequests,
         custom_answers: mergedAnswers,
         selected_options: submitSelectedOptions,
       };
@@ -616,29 +620,37 @@ function BookingEnginePage() {
       if (data.category === "hotel") {
         if (selectedOffer?.offer_group === "space") {
           payload["action"] = "space";
+          payload["kind"] = "hotel_space";
           payload["space_id"] = selectedOffer.id;
+          payload["offer_id"] = selectedOffer.id;
           payload["date"] = date;
           payload["time"] = time;
         } else {
           payload["action"] = "room";
+          payload["kind"] = "reservation";
           payload["room_type_id"] = selectedOffer?.id ?? "";
+          payload["offer_id"] = selectedOffer?.id ?? "";
           payload["arrival"] = arrival;
           payload["departure"] = departure;
         }
       } else if (data.category === "apartment") {
+        payload["kind"] = "reservation";
         payload["listing_id"] = selectedOffer?.id ?? "";
+        payload["offer_id"] = selectedOffer?.id ?? "";
         payload["arrival"] = arrival;
         payload["departure"] = departure;
       } else if (data.category === "beauty") {
+        payload["kind"] = "reservation";
         payload["service_id"] = selectedOffer?.id ?? "";
+        payload["offer_id"] = selectedOffer?.id ?? "";
         payload["staff_id"] = staffId || null;
         payload["date"] = date;
         payload["time"] = time;
       } else if (data.category === "restaurant") {
         if (restaurantMode === "order") {
           payload["action"] = "order";
+          payload["kind"] = "order";
           payload["mode"] = orderFulfillment;
-          // Group same menu_item_id for SQL food_order_items while preserving option details in notes/selected_options
           const itemCounts = new Map<string, number>();
           const optionNotes: string[] = [];
           for (const entry of cart) {
@@ -655,17 +667,19 @@ function BookingEnginePage() {
               optionNotes.push(`${entry.offer.name} (${chosenNames.join(", ")})`);
             }
           }
-          payload["items"] = [...itemCounts.entries()].map(([item_id, quantity]) => ({
-            item_id,
+          payload["items"] = [...itemCounts.entries()].map(([menuItemId, quantity]) => ({
+            menu_item_id: menuItemId,
+            item_id: menuItemId,
             quantity,
           }));
           if (optionNotes.length > 0) {
-            payload["notes"] = [String(payload["notes"] || ""), `Options : ${optionNotes.join(" ; ")}`]
-              .filter(Boolean)
-              .join(" · ");
+            const withOpts = [specialRequests, `Options : ${optionNotes.join(" ; ")}`].filter(Boolean).join(" · ");
+            payload["notes"] = withOpts;
+            payload["special_requests"] = withOpts;
           }
         } else {
           payload["action"] = "table";
+          payload["kind"] = "reservation";
           payload["date"] = date;
           payload["time"] = time;
         }
@@ -673,6 +687,7 @@ function BookingEnginePage() {
 
       const { data: rpcRes, error: rpcErr } = await supabase.rpc("submit_booking_form_token", {
         p_token: token,
+        p_customer_name: customerName.trim(),
         p_payload: payload,
       });
       if (rpcErr || !rpcRes) {
@@ -936,12 +951,14 @@ function BookingEnginePage() {
                             setSelectedOfferId(offer.id);
                             setLevel("detail");
                           }}
-                          className="relative h-24 w-24 shrink-0 overflow-hidden rounded-xl bg-neutral-100"
+                          className="relative h-28 w-28 shrink-0 overflow-hidden rounded-2xl bg-neutral-100 ring-1 ring-black/5"
                         >
                           {imgUrl ? (
                             <img src={imgUrl} alt={offer.name} className="h-full w-full object-cover" />
+                          ) : heroImageUrl ? (
+                            <img src={heroImageUrl} alt="" className="h-full w-full object-cover opacity-80" />
                           ) : (
-                            <div className="flex h-full w-full items-center justify-center text-[#0B6B52]/40">
+                            <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#E2F1EC] to-[#F6F3EC] text-[#0B6B52]/45">
                               <UtensilsCrossed className="h-7 w-7" />
                             </div>
                           )}
@@ -1465,46 +1482,65 @@ function BookingEnginePage() {
            ============================================================ */}
         {level === "checkout" && (
           <div>
-            {/* Dark Emerald Header + 3-Step Progress Indicator */}
-            <div className="bg-[#0E1B16] px-5 pb-6 pt-5 text-white">
-              <div className="flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => setLevel(data.category === "restaurant" ? "catalog" : "detail")}
-                  className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-semibold text-white/90 hover:bg-white/20"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" /> Retour
-                </button>
-                <span className="text-xs font-semibold text-emerald-300">{data.business_name}</span>
-              </div>
-
-              <h1 className="mt-4 text-center text-xl font-extrabold tracking-tight">
-                {data.category === "restaurant" && restaurantMode === "order"
-                  ? "Finaliser la commande"
-                  : "Finaliser la réservation"}
-              </h1>
-
-              {/* 3-Step Progress Indicator */}
-              <div className="mt-5 flex items-center justify-between px-2">
-                <div className="flex flex-col items-center gap-1">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#0D7A5F] text-white">
-                    <Check className="h-4 w-4" />
+            {/* Cover banner (social-style) + progress */}
+            <div className="relative overflow-hidden bg-[#0E1B16] text-white">
+              {heroImageUrl ? (
+                <img
+                  src={heroImageUrl}
+                  alt=""
+                  className="absolute inset-0 h-full w-full object-cover opacity-55"
+                />
+              ) : (
+                <div className="absolute inset-0 bg-gradient-to-br from-[#0E1B16] via-[#13382C] to-[#0B6B52]" />
+              )}
+              <div className="absolute inset-0 bg-gradient-to-t from-[#0E1B16] via-[#0E1B16]/75 to-[#0E1B16]/35" />
+              <div className="relative px-5 pb-6 pt-5">
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => setLevel(data.category === "restaurant" ? "catalog" : "detail")}
+                    className="inline-flex items-center gap-1 rounded-full bg-black/35 px-3 py-1.5 text-xs font-semibold text-white/95 backdrop-blur-sm hover:bg-black/50"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" /> Retour
+                  </button>
+                  <span className="rounded-full bg-black/35 px-3 py-1 text-xs font-semibold text-emerald-200 backdrop-blur-sm">
+                    {data.business_name}
                   </span>
-                  <span className="text-[11px] font-semibold text-emerald-200">Choix</span>
                 </div>
-                <div className="h-0.5 flex-1 mx-2 bg-[#0D7A5F]" />
-                <div className="flex flex-col items-center gap-1">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-xs font-extrabold text-[#0E1B16]">
-                    2
-                  </span>
-                  <span className="text-[11px] font-bold text-white">Informations</span>
-                </div>
-                <div className="h-0.5 flex-1 mx-2 bg-white/20" />
-                <div className="flex flex-col items-center gap-1">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white/15 text-xs font-bold text-white/60">
-                    3
-                  </span>
-                  <span className="text-[11px] font-medium text-white/60">Confirmation</span>
+
+                <h1 className="mt-5 text-center text-xl font-extrabold tracking-tight drop-shadow-sm">
+                  {data.category === "restaurant" && restaurantMode === "order"
+                    ? "Finaliser la commande"
+                    : "Finaliser la réservation"}
+                </h1>
+                {locationLine && (
+                  <p className="mt-1 flex items-center justify-center gap-1 text-[11px] font-medium text-white/80">
+                    <MapPin className="h-3 w-3 text-emerald-300" />
+                    {locationLine}
+                  </p>
+                )}
+
+                <div className="mt-5 flex items-center justify-between px-2">
+                  <div className="flex flex-col items-center gap-1">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#0D7A5F] text-white shadow-sm">
+                      <Check className="h-4 w-4" />
+                    </span>
+                    <span className="text-[11px] font-semibold text-emerald-200">Choix</span>
+                  </div>
+                  <div className="mx-2 h-0.5 flex-1 bg-[#0D7A5F]" />
+                  <div className="flex flex-col items-center gap-1">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-xs font-extrabold text-[#0E1B16] shadow-sm">
+                      2
+                    </span>
+                    <span className="text-[11px] font-bold text-white">Informations</span>
+                  </div>
+                  <div className="mx-2 h-0.5 flex-1 bg-white/25" />
+                  <div className="flex flex-col items-center gap-1">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white/15 text-xs font-bold text-white/60">
+                      3
+                    </span>
+                    <span className="text-[11px] font-medium text-white/60">Confirmation</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1663,31 +1699,46 @@ function BookingEnginePage() {
                         + Ajouter des plats
                       </button>
                     </div>
-                    {cartSummary.items.map(({ entry, pricing }) => (
-                      <div key={entry.key} className="flex items-center justify-between gap-3 border-t border-neutral-100 pt-3">
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold text-[#0E1B16]">{entry.offer.name}</p>
-                          <p className="text-xs font-semibold text-[#0B6B52]">{formatUsd(pricing.total_cents)}</p>
+                    {cartSummary.items.map(({ entry, pricing }) => {
+                      const thumbPath = getOfferGallery(entry.offer)[0];
+                      const thumbUrl = thumbPath ? signedUrls[thumbPath] : "";
+                      return (
+                        <div key={entry.key} className="flex items-center justify-between gap-3 border-t border-neutral-100 pt-3">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-neutral-100">
+                              {thumbUrl ? (
+                                <img src={thumbUrl} alt="" className="h-full w-full object-cover" />
+                              ) : (
+                                <div className="flex h-full w-full items-center justify-center text-[#0B6B52]/40">
+                                  <UtensilsCrossed className="h-4 w-4" />
+                                </div>
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-bold text-[#0E1B16]">{entry.offer.name}</p>
+                              <p className="text-xs font-semibold text-[#0B6B52]">{formatUsd(pricing.total_cents)}</p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(entry.key, -1)}
+                              className="flex h-7 w-7 items-center justify-center rounded-lg border border-neutral-300 bg-white"
+                            >
+                              <Minus className="h-3.5 w-3.5" />
+                            </button>
+                            <span className="w-5 text-center text-xs font-bold">{entry.qty}</span>
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(entry.key, 1)}
+                              className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#0B6B52] text-white"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => updateCartQty(entry.key, -1)}
-                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-neutral-300 bg-white"
-                          >
-                            <Minus className="h-3.5 w-3.5" />
-                          </button>
-                          <span className="w-5 text-center text-xs font-bold">{entry.qty}</span>
-                          <button
-                            type="button"
-                            onClick={() => updateCartQty(entry.key, 1)}
-                            className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#0B6B52] text-white"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   {/* Delivery / Pickup / Dine-in mode */}

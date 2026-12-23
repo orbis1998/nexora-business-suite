@@ -5,7 +5,7 @@ export type UrlChoice = { type: "url"; label: string; url: string };
 
 export type AiPresentation =
   | { kind: "text"; body: string }
-  | { kind: "buttons"; conversationId: string; body: string; footer?: string; choices?: Choice[]; urlChoices?: UrlChoice[] }
+  | { kind: "buttons"; conversationId: string; body: string; footer?: string; imageUrl?: string; choices?: Choice[]; urlChoices?: UrlChoice[] }
   | {
       kind: "list";
       conversationId: string;
@@ -109,6 +109,7 @@ export function renderInteractive(message: AiPresentation): RenderedMessage {
   }
 
   if (message.kind === "buttons") {
+    const imageUrl = message.imageUrl?.trim();
     return {
       mode: "interactive",
       content: {
@@ -116,6 +117,9 @@ export function renderInteractive(message: AiPresentation): RenderedMessage {
         version: 1,
         body: required(message.body),
         ...(message.footer ? { footer: message.footer } : {}),
+        ...(imageUrl && /^https:\/\/.+/i.test(imageUrl)
+          ? { header: { type: "image" as const, source: imageUrl } }
+          : {}),
         actions: resolveCardActions(message.conversationId, message.choices, message.urlChoices),
       },
     };

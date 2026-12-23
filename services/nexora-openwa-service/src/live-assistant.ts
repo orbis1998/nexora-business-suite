@@ -547,13 +547,47 @@ export async function attachLiveAssistant(
             }
           } else if (interactiveMode === "form") {
             if (generatedFormUrl && client.sendInteractive) {
-              const ctaDoc = renderInteractive({
-                kind: "buttons",
-                conversationId: convKey,
-                body: outboundText.trim().slice(0, 1000),
-                urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
-              });
-              result = await trySendInteractive(ctaDoc, "form-url-cta");
+              const coverPath = businesses[0]?.cover_path || "";
+              const coverUrl = coverPath ? await signStoragePath(coverPath) : null;
+              const placeLabel = businesses[0]
+                ? `${businesses[0].name}${businesses[0].commune || businesses[0].city ? ` · ${businesses[0].commune || businesses[0].city}` : ""}`
+                : "NEXORA";
+              // Prefer a cover image + Finaliser CTA (social-style card). Fallback: buttons only, then image+text.
+              if (coverUrl && /^https:\/\/.+/i.test(coverUrl)) {
+                const coverCta = renderInteractive({
+                  kind: "buttons",
+                  conversationId: convKey,
+                  body: outboundText.trim().slice(0, 900) || placeLabel,
+                  imageUrl: coverUrl,
+                  urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
+                });
+                result = await trySendInteractive(coverCta, "form-cover-cta");
+                if (!result) {
+                  const cardDoc = renderInteractive({
+                    kind: "carousel",
+                    conversationId: convKey,
+                    body: outboundText.trim().slice(0, 900) || placeLabel,
+                    cards: [{
+                      body: placeLabel.slice(0, 200),
+                      imageUrl: coverUrl,
+                      urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
+                    }],
+                  });
+                  result = await trySendInteractive(cardDoc, "form-cover-carousel");
+                }
+                if (!result && client.sendImage) {
+                  await client.sendImage(chat, coverUrl, placeLabel.slice(0, 200)).catch(() => undefined);
+                }
+              }
+              if (!result) {
+                const ctaDoc = renderInteractive({
+                  kind: "buttons",
+                  conversationId: convKey,
+                  body: outboundText.trim().slice(0, 1000),
+                  urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
+                });
+                result = await trySendInteractive(ctaDoc, "form-url-cta");
+              }
             }
             if (!result) {
               const formBody = generatedFormUrl
@@ -624,15 +658,45 @@ export async function attachLiveAssistant(
           } else if (!audioOut && interactiveMode !== "none" && businesses.length > 0 && client.sendInteractive) {
             if (businesses.length === 1 && businesses[0]) {
               const b = businesses[0];
-              // Prefer opening the Web App catalog immediately for a single establishment
+              // Cover image + Finaliser / catalogue CTA (same visual language as form mode)
               if (generatedFormUrl) {
-                const ctaDoc = renderInteractive({
-                  kind: "buttons",
-                  conversationId: convKey,
-                  body: outboundText.slice(0, 1000),
-                  urlChoices: [{ type: "url", label: catalogCtaLabel, url: generatedFormUrl }],
-                });
-                result = await trySendInteractive(ctaDoc, "single-business-webapp-cta");
+                const coverUrl = b.cover_path ? await signStoragePath(b.cover_path) : null;
+                const placeLabel = `${b.name}${b.commune || b.city ? ` · ${b.commune || b.city}` : ""}`;
+                if (coverUrl && /^https:\/\/.+/i.test(coverUrl)) {
+                  const coverCta = renderInteractive({
+                    kind: "buttons",
+                    conversationId: convKey,
+                    body: outboundText.slice(0, 900) || placeLabel,
+                    imageUrl: coverUrl,
+                    urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
+                  });
+                  result = await trySendInteractive(coverCta, "single-business-cover-cta");
+                  if (!result) {
+                    const cardDoc = renderInteractive({
+                      kind: "carousel",
+                      conversationId: convKey,
+                      body: outboundText.slice(0, 900) || placeLabel,
+                      cards: [{
+                        body: placeLabel.slice(0, 200),
+                        imageUrl: coverUrl,
+                        urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
+                      }],
+                    });
+                    result = await trySendInteractive(cardDoc, "single-business-cover-carousel");
+                  }
+                  if (!result && client.sendImage) {
+                    await client.sendImage(chat, coverUrl, placeLabel.slice(0, 200)).catch(() => undefined);
+                  }
+                }
+                if (!result) {
+                  const ctaDoc = renderInteractive({
+                    kind: "buttons",
+                    conversationId: convKey,
+                    body: outboundText.slice(0, 1000),
+                    urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
+                  });
+                  result = await trySendInteractive(ctaDoc, "single-business-webapp-cta");
+                }
               }
               if (!result) {
                 const choices = interactiveMode === "details"
@@ -670,6 +734,7 @@ export async function attachLiveAssistant(
                   cards: signedCards.map(({ business: b, imageUrl }) => ({
                     body: `${b.name}${b.commune || b.city ? ` · ${b.commune || b.city}` : ""}`.slice(0, 200),
                     imageUrl,
+                    // Reply "Choisir" opens the Web App on the next turn for that establishment.
                     choices: [{ key: `ch${b.id.slice(0, 6)}`, label: "Choisir" }],
                   })),
                 });
