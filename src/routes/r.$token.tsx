@@ -179,6 +179,10 @@ function todayIso(offsetDays = 0): string {
   return d.toISOString().slice(0, 10);
 }
 
+function isHttpUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value.trim());
+}
+
 function getOfferGallery(offer: UnifiedCatalogOffer): string[] {
   const list: string[] = [];
   if (offer.image_path) list.push(offer.image_path);
@@ -188,6 +192,13 @@ function getOfferGallery(offer: UnifiedCatalogOffer): string[] {
     }
   }
   return list;
+}
+
+function mediaUrl(path: string | undefined | null, signedUrls: Record<string, string>): string {
+  const value = (path || "").trim();
+  if (!value) return "";
+  if (isHttpUrl(value)) return value;
+  return signedUrls[value] || "";
 }
 
 function getOfferOptions(offer: UnifiedCatalogOffer | null): OfferOption[] {
@@ -318,19 +329,27 @@ function BookingEnginePage() {
         setLevel("catalog");
       }
 
-      // Sign cover + all offer gallery images in a single batch
+      // Sign storage paths only (HTTPS demo URLs are used as-is).
       const allPaths = new Set<string>();
-      if (parsed.cover_path) allPaths.add(parsed.cover_path);
+      if (parsed.cover_path && !isHttpUrl(parsed.cover_path)) allPaths.add(parsed.cover_path);
       for (const offer of catalog) {
-        for (const p of getOfferGallery(offer)) allPaths.add(p);
+        for (const p of getOfferGallery(offer)) {
+          if (p && !isHttpUrl(p)) allPaths.add(p);
+        }
       }
       const pathArr = [...allPaths];
       if (pathArr.length > 0) {
         const signed = await supabase.storage.from("business-media").createSignedUrls(pathArr, 3600);
-        if (active && signed.data) {
+        if (active) {
           const map: Record<string, string> = {};
-          for (const item of signed.data) {
-            if (item.path && item.signedUrl) map[item.path] = item.signedUrl;
+          if (signed.data) {
+            signed.data.forEach((item, index) => {
+              const key = item.path || pathArr[index];
+              if (key && item.signedUrl) map[key] = item.signedUrl;
+            });
+          }
+          if (signed.error) {
+            console.warn("nexora:media-sign-failed", signed.error.message);
           }
           setSignedUrls(map);
         }
@@ -739,12 +758,14 @@ function BookingEnginePage() {
     }
   }
 
-  // Hero cover URL
+  // Hero cover URL (storage signed path or direct HTTPS demo URL)
   const heroImageUrl = useMemo(() => {
-    if (data?.cover_path && signedUrls[data.cover_path]) return signedUrls[data.cover_path];
+    const cover = mediaUrl(data?.cover_path, signedUrls);
+    if (cover) return cover;
     for (const o of catalog) {
       const first = getOfferGallery(o)[0];
-      if (first && signedUrls[first]) return signedUrls[first];
+      const url = mediaUrl(first, signedUrls);
+      if (url) return url;
     }
     return "";
   }, [data?.cover_path, catalog, signedUrls]);
@@ -935,7 +956,7 @@ function BookingEnginePage() {
                 <div className="space-y-3">
                   {filteredOffers.map((offer) => {
                     const imgPath = getOfferGallery(offer)[0];
-                    const imgUrl = imgPath ? signedUrls[imgPath] : "";
+                    const imgUrl = mediaUrl(imgPath, signedUrls);
                     const opts = getOfferOptions(offer);
                     const qtyInCart = cart
                       .filter((c) => c.offer.id === offer.id)
@@ -1025,7 +1046,7 @@ function BookingEnginePage() {
                   <div className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory">
                     {filteredOffers.map((offer) => {
                       const imgPath = getOfferGallery(offer)[0];
-                      const imgUrl = imgPath ? signedUrls[imgPath] : "";
+                      const imgUrl = mediaUrl(imgPath, signedUrls);
                       const active = selectedOffer?.id === offer.id;
                       return (
                         <button
@@ -1192,7 +1213,7 @@ function BookingEnginePage() {
               {(() => {
                 const gallery = getOfferGallery(selectedOffer);
                 const curPath = gallery[detailImgIdx];
-                const curUrl = curPath ? signedUrls[curPath] : heroImageUrl;
+                const curUrl = mediaUrl(curPath, signedUrls) || heroImageUrl;
                 return (
                   <>
                     {curUrl ? (
@@ -1248,7 +1269,9 @@ function BookingEnginePage() {
                         idx === detailImgIdx ? "border-[#0B6B52]" : "border-transparent opacity-70"
                       }`}
                     >
-                      {signedUrls[p] && <img src={signedUrls[p]} alt="" className="h-full w-full object-cover" />}
+                      {mediaUrl(p, signedUrls) && (
+                        <img src={mediaUrl(p, signedUrls)} alt="" className="h-full w-full object-cover" />
+                      )}
                     </button>
                   ))}
                 </div>
@@ -1558,7 +1581,7 @@ function BookingEnginePage() {
                   <div className="h-16 w-20 shrink-0 overflow-hidden rounded-xl bg-neutral-100">
                     {(() => {
                       const p = getOfferGallery(selectedOffer)[0];
-                      const u = p ? signedUrls[p] : heroImageUrl;
+                      const u = mediaUrl(p, signedUrls) || heroImageUrl;
                       return u ? (
                         <img src={u} alt={selectedOffer.name} className="h-full w-full object-cover" />
                       ) : (
@@ -1701,7 +1724,7 @@ function BookingEnginePage() {
                     </div>
                     {cartSummary.items.map(({ entry, pricing }) => {
                       const thumbPath = getOfferGallery(entry.offer)[0];
-                      const thumbUrl = thumbPath ? signedUrls[thumbPath] : "";
+                      const thumbUrl = mediaUrl(thumbPath, signedUrls);
                       return (
                         <div key={entry.key} className="flex items-center justify-between gap-3 border-t border-neutral-100 pt-3">
                           <div className="flex min-w-0 items-center gap-3">

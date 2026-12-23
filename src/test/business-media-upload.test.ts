@@ -9,6 +9,8 @@ describe("business media mime resolution", () => {
 
   it("normalizes jpg aliases", () => {
     expect(resolveBusinessMediaType({ type: "image/jpg", name: "photo.jpg" })).toBe("image/jpeg");
+    expect(resolveBusinessMediaType({ type: "image/jfif", name: "plat.jfif" })).toBe("image/jpeg");
+    expect(resolveBusinessMediaType({ type: "", name: "plat.jfif" })).toBe("image/jpeg");
   });
 
   it("rejects unsupported phone formats", () => {

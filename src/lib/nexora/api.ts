@@ -209,8 +209,9 @@ export async function fetchPublicPlace(id: string) {
 
 async function signBusinessMedia(rows: Omit<BusinessMedia, "signed_url">[]): Promise<BusinessMedia[]> {
   if (rows.length === 0) return [];
-  const result = unwrap(await client().storage.from("business-media").createSignedUrls(rows.map((row) => row.object_path), 3600));
-  const byPath = new Map((result ?? []).flatMap((item) => item.signedUrl ? [[item.path, item.signedUrl] as const] : []));
+  const signed = await client().storage.from("business-media").createSignedUrls(rows.map((row) => row.object_path), 3600);
+  if (signed.error || !signed.data) return [];
+  const byPath = new Map(signed.data.flatMap((item) => item.signedUrl ? [[item.path, item.signedUrl] as const] : []));
   return rows.flatMap((row) => {
     const url = byPath.get(row.object_path);
     return url ? [{ ...row, signed_url: url }] : [];
@@ -231,12 +232,15 @@ export async function fetchBusinessMedia(businessId: string) {
 const MEDIA_TYPE_ALIASES: Record<string, string> = {
   "image/jpg": "image/jpeg",
   "image/pjpeg": "image/jpeg",
+  "image/jfif": "image/jpeg",
+  "image/pipeg": "image/jpeg",
   "image/x-png": "image/png",
 };
 
 const MEDIA_EXTENSION_TYPES: Record<string, string> = {
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
+  jfif: "image/jpeg",
   png: "image/png",
   webp: "image/webp",
   avif: "image/avif",

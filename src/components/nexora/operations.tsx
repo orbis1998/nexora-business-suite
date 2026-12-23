@@ -24,6 +24,7 @@ import { getSupabase } from "@/lib/supabase/client";
 const imageMimeByExt: Record<string, string> = {
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
+  jfif: "image/jpeg",
   png: "image/png",
   webp: "image/webp",
   avif: "image/avif",

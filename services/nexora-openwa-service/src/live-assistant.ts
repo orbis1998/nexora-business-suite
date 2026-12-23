@@ -198,7 +198,9 @@ export async function attachLiveAssistant(
   const sql = <T>(fn: string, body: object) => request<T>(supabase, `/rest/v1/rpc/${fn}`, { apikey: key, Authorization: `Bearer ${key}` }, { p_session_id: sessionId, ...body }, 10_000);
   const rpcDirect = <T>(fn: string, body: object) => request<T>(supabase, `/rest/v1/rpc/${fn}`, { apikey: key, Authorization: `Bearer ${key}` }, body, 10_000);
   async function signStoragePath(path: string): Promise<string | null> {
-    if (!supabase || !key || !path) return null;
+    if (!path) return null;
+    if (/^https:\/\/.+/i.test(path.trim())) return path.trim();
+    if (!supabase || !key) return null;
     try {
       const signed = await http(`${supabase}/storage/v1/object/sign/business-media/${path}`, {
         method: "POST",
