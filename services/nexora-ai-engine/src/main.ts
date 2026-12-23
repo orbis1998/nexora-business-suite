@@ -171,6 +171,20 @@ function buildCatalogLoaders(env: { supabaseUrl?: string; anonKey?: string }) {
       const payload = await response.json() as unknown;
       return Array.isArray(payload) ? payload as Record<string, unknown>[] : [];
     },
+    async searchOffers(query: string) {
+      if (!env.supabaseUrl || !env.anonKey) return [];
+      const needle = query.trim().slice(0, 80);
+      if (needle.length < 3) return [];
+      const response = await fetch(`${env.supabaseUrl.replace(/\/$/, "")}/rest/v1/rpc/search_public_offers`, {
+        method: "POST",
+        headers: { apikey: env.anonKey, Authorization: `Bearer ${env.anonKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ p_query: needle }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) return [];
+      const payload = await response.json() as unknown;
+      return Array.isArray(payload) ? payload as Record<string, unknown>[] : [];
+    },
   };
 }
 
@@ -358,10 +372,10 @@ async function loadCatalog(query: string, category = ""): Promise<ApprovedEstabl
   // Live booking follow-ups are often "4", "19h", "Aroman" — never shrink the catalog to those tokens.
   const compact = query.trim();
   const followUpOnly = compact.length > 0 && compact.length <= 48
-    && !/\b(?:restaurant|hotel|appartement|salon|coiff|exotic|lounge|kinshasa|gombe|limete)\b/i.test(compact)
+    && !/\b(?:restaurant|hotel|appartement|salon|coiff|exotic|lounge|kinshasa|gombe|limete|commander|commande|pizza|sushi|burger|plat|menu|brochette|reserver|reservation)\b/i.test(compact)
     && (
       /^\d{1,2}([h:./-]\d{0,4})?$/i.test(compact)
-      || /^(aujourd.?hui|demain|oui|non|ok|merci|[a-zàâäéèêëïîôùûüç][a-zàâäéèêëïîôùûüç'’ -]{0,40})$/i.test(compact)
+      || /^(aujourd.?hui|demain|oui|non|ok|merci)$/i.test(compact)
       || /^\d{1,2}\s+\p{L}+/u.test(compact)
     );
   const keyword = followUpOnly

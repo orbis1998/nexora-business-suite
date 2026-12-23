@@ -251,11 +251,13 @@ async function composeReply(input: {
   });
   const instructions = [
     layered,
+    "Mémoire & ton : exploite l'historique pour un suivi personnalisé (prénom, préférences, demandes déjà faites). Adapte le ton au client (direct, chaleureux, concis) sans jargon. Si le client change de sujet (ex. pizza après un hôtel), abandonne l'ancien établissement et suis la nouvelle demande.",
+    "Prix & offres : cite uniquement les prix et noms présents dans les faits vérifiés. Ne propose jamais un hôtel pour une demande de plat ou de commande.",
     "Faits vérifiés (seule source autorisée, ne jamais inventer ni ajouter d'URL externe) :",
     input.facts,
   ].join("\n\n");
   const userMessage = [
-    history ? `Historique récent :\n${history.slice(-2600)}` : "",
+    history ? `Historique récent (à retenir pour le suivi) :\n${history.slice(-3200)}` : "",
     input.previous ? `Dernier message NEXORA (à ne pas répéter) :\n${input.previous.slice(0, 850)}` : "",
     `Nouveau message client :\n${input.message.slice(0, 900)}`,
   ].filter(Boolean).join("\n\n");
@@ -312,11 +314,54 @@ const categoryNamesFr: Record<string, string> = {
 
 function detectRequestedCategory(message: string): "restaurant" | "hotel" | "apartment" | "beauty" | null {
   const normalized = normalize(message);
-  if (/\b(?:hotel|hotels|chambre|chambres|suite|suites|nuitee|nuitees|salle de conference|salle de reception|seminaire|banquet|salle|evenement)\b/.test(normalized)) return "hotel";
+  // Food / order intent first — never let a prior hotel journey steal "pizza", "commander", etc.
+  if (/\b(?:restaurant|restaurants|resto|restos|table|tables|manger|diner|dejeuner|menu|plat|plats|cuisine|repas|commander|commande|commandes|pizza|pizzas|sushi|burger|burgers|brochette|brochettes|poisson|poulet|pasta|penne|tiramisu|grillade|grillades|emporter|livraison|a emporter)\b/.test(normalized)) {
+    return "restaurant";
+  }
+  if (/\b(?:hotel|hotels|chambre|chambres|suite|suites|nuitee|nuitees|salle de conference|salle de reception|seminaire|banquet|evenement)\b/.test(normalized)) {
+    return "hotel";
+  }
   if (/\b(?:appartement|appartements|logement|logements|studio|studios|villa|villas|meuble|meubles)\b/.test(normalized)) return "apartment";
   if (/\b(?:salon|salons|coiffure|coiffeur|beaute|spa|massage|onglerie|manucure|pedicure|barbier|tresse|tresses|brushing|coloration|maquillage)\b/.test(normalized)) return "beauty";
-  if (/\b(?:restaurant|restaurants|resto|restos|table|tables|manger|diner|dejeuner|menu|plat|plats|cuisine|repas)\b/.test(normalized)) return "restaurant";
   return null;
+}
+
+const OFFER_STOPWORDS = new Set([
+  "je", "tu", "il", "elle", "nous", "vous", "les", "des", "une", "un", "du", "de", "la", "le", "et", "ou",
+  "pour", "avec", "sans", "dans", "sur", "chez", "mon", "ma", "mes", "ton", "vos", "votre", "veux", "voudrais",
+  "souhaite", "aimerais", "besoin", "svp", "merci", "bonjour", "bonsoir", "salut", "s il", "sil", "plait",
+  "aujourd", "demain", "apres", "avant", "vers", "quel", "quelle", "quoi", "comment", "combien",
+]);
+
+/** Extract a searchable offer needle (e.g. "pizza") from free-form client text. */
+function extractOfferSearchNeedle(message: string): string | null {
+  const cuisine = extractCuisine(message);
+  if (cuisine && cuisine.length >= 3) return cuisine;
+  const normalized = normalize(message);
+  const afterVerb = normalized.match(
+    /\b(?:commander|commande|manger|prendre|reserver|chercher|trouver|voir)\s+(?:un|une|des|du|de la|le|la|les)?\s*([a-z0-9àâäéèêëïîôùûüç][a-z0-9àâäéèêëïîôùûüç' -]{2,40})/,
+  );
+  if (afterVerb?.[1]) {
+    const candidate = afterVerb[1].replace(/\s+/g, " ").trim();
+    if (candidate.length >= 3 && !OFFER_STOPWORDS.has(candidate.split(" ")[0] ?? "")) return candidate.slice(0, 40);
+  }
+  const tokens = normalized.split(/[^\p{L}\p{N}]+/u).filter((t) => t.length >= 4 && !OFFER_STOPWORDS.has(t));
+  const foodish = tokens.find((t) =>
+    /pizza|sushi|burger|brochette|poisson|poulet|pasta|penne|tiramisu|grill|moambe|liboke|pondu|tresse|manucure|chambre|suite|studio|villa/.test(t),
+  );
+  return foodish ?? null;
+}
+
+function formatOfferHits(rows: Record<string, unknown>[]) {
+  return rows.slice(0, 12).map((row) => {
+    const name = typeof row["offer_name"] === "string" ? row["offer_name"] : "Offre";
+    const business = typeof row["business_name"] === "string" ? row["business_name"] : "établissement";
+    const place = [row["commune"], row["city"]].filter((v) => typeof v === "string" && v.trim()).join(", ");
+    const cents = typeof row["price_cents"] === "number" ? row["price_cents"] : null;
+    const price = cents !== null && Number.isFinite(cents) ? money.format(cents / 100) : "prix sur fiche";
+    const kind = typeof row["offer_kind"] === "string" ? row["offer_kind"] : "";
+    return `• ${name} — ${price} chez ${business}${place ? ` (${place})` : ""}${kind ? ` [${kind}]` : ""}`;
+  }).join("\n");
 }
 
 export type OfferCard = {
@@ -412,6 +457,8 @@ export async function groundedLiveReply(input: {
   loadDetails: (rpc: string, id: string) => Promise<Record<string, unknown>[]>;
   loadCatalogOffers?: (businessId: string, offerGroup: OfferGroup) => Promise<UnifiedCatalogOffer[]>;
   loadKnowledge?: (businessId?: string, category?: string) => Promise<Record<string, unknown>[]>;
+  /** Cross-business offer search (menu dishes, rooms, beauty services…) with prices. */
+  searchOffers?: (query: string) => Promise<Record<string, unknown>[]>;
   publicAppUrl?: string;
   allowActions?: boolean;
   actionUnavailableMessage?: string;
@@ -588,7 +635,26 @@ export async function groundedLiveReply(input: {
   } catch { /* clarification below */ }
   let intent = typeof choice.intent === "string" ? choice.intent : "clarify";
   if (isActionRequest(input.message) || actionFollowUp) intent = "action";
-  const requestedCategory = detectRequestedCategory(input.message);
+  const requestedCategory = detectRequestedCategory(input.message)
+    || (journey.requested_category === "restaurant" || journey.requested_category === "hotel"
+      || journey.requested_category === "apartment" || journey.requested_category === "beauty"
+      ? journey.requested_category
+      : null);
+  // Topic switch: drop prior hotel/business binding when the client clearly asks another category.
+  if (requestedCategory && journey.requested_category && journey.requested_category !== requestedCategory) {
+    journey = {
+      ...journey,
+      business_id: null,
+      selected_offer_id: null,
+      selected_offer_name: "",
+      selected_offer_price_cents: null,
+      offer_group: "",
+      state: "DISCOVERY",
+      requested_category: requestedCategory,
+    };
+  } else if (requestedCategory && !journey.requested_category) {
+    journey = { ...journey, requested_category: requestedCategory };
+  }
   const categoryCatalog = requestedCategory
     ? input.catalog.filter((row) => row.category === requestedCategory)
     : input.catalog;
@@ -597,21 +663,47 @@ export async function groundedLiveReply(input: {
   const currentCategoryMatches = requestedCategory
     ? currentMatches.filter((row) => row.category === requestedCategory)
     : currentMatches;
-  const rememberedCategoryMatches = requestedCategory
-    ? remembered.filter((row) => row.category === requestedCategory)
-    : remembered;
+  // Never reuse a remembered establishment from another category (Ixora hotel vs pizza).
+  const rememberedCategoryMatches = remembered.filter((row) =>
+    requestedCategory ? row.category === requestedCategory : true,
+  );
   let found = currentCategoryMatches.length === 1
     ? currentCategoryMatches
-    : intent === "action" && rememberedCategoryMatches.length === 1
-      ? rememberedCategoryMatches
-      : classifiedBusinesses.length === 1
-        ? classifiedBusinesses
-        : rememberedCategoryMatches.length === 1
+    : classifiedBusinesses.length >= 1
+      ? classifiedBusinesses
+      : intent === "action" && rememberedCategoryMatches.length === 1
+        ? rememberedCategoryMatches
+        : rememberedCategoryMatches.length === 1 && !requestedCategory
           ? rememberedCategoryMatches
           : classifiedBusinesses;
-  // Auto-select a single establishment only when it matches the requested category (never propose a restaurant for a hotel).
+  // Auto-select a single establishment only when it matches the requested category.
   if ((found.length !== 1 || !found[0]) && intent === "action" && categoryCatalog.length === 1 && categoryCatalog[0]) {
     found = [categoryCatalog[0]];
+  }
+
+  // Cross-catalog offer search (pizza, chambre, tresse…) with real prices.
+  const offerNeedle = extractOfferSearchNeedle(input.message);
+  let offerHits: Record<string, unknown>[] = [];
+  if (offerNeedle && input.searchOffers) {
+    try {
+      offerHits = await input.searchOffers(offerNeedle);
+    } catch { /* optional */ }
+  }
+  if (offerHits.length > 0) {
+    const hitBusinessIds = new Set(
+      offerHits
+        .map((row) => (typeof row["business_id"] === "string" ? row["business_id"] : ""))
+        .filter(Boolean),
+    );
+    const fromOffers = input.catalog.filter((row) => hitBusinessIds.has(row.id));
+    const scopedOffers = requestedCategory
+      ? fromOffers.filter((row) => row.category === requestedCategory)
+      : fromOffers;
+    if (scopedOffers.length > 0) {
+      found = scopedOffers.slice(0, 6);
+      if (intent === "clarify" || intent === "none" || intent === "greeting") intent = "discover";
+      if (isActionRequest(input.message)) intent = "action";
+    }
   }
   const action: ChannelActionPlan | null = null;
   const actionUsage: { input_tokens: number; output_tokens: number } | null = null;
@@ -681,13 +773,24 @@ export async function groundedLiveReply(input: {
     const conversationBlob = [input.message, ...snippet.map((turn) => turn.body)].join("\n");
     const geo = extractGeo(conversationBlob, categoryCatalog);
     const cuisine = extractCuisine(conversationBlob);
-    if (!requestedCategory && !geo.city && !geo.commune && currentMatches.length === 0) {
+    if (offerHits.length > 0 && found.length > 0) {
+      // Concrete dish/service already matched — propose those places with prices, no interrogation loop.
+      const label = requestedCategory ? (categoryNamesFr[requestedCategory] ?? "établissement") : "établissement";
+      facts = [
+        `Offres publiées correspondant à « ${offerNeedle} » (prix NEXORA, ne rien inventer) :`,
+        formatOfferHits(offerHits),
+        `Établissements à proposer (${label}) :`,
+        listEstablishments(found),
+        "Propose ces options brièvement et oriente vers Commander / Réserver via NEXORA.",
+      ].join("\n");
+    } else if (!requestedCategory && !geo.city && !geo.commune && currentMatches.length === 0) {
       found = [];
       facts = "Demande d'abord brièvement au client ce qu'il recherche (restaurant, hôtel, logement ou salon de beauté) avant de proposer des établissements.";
     } else {
       const label = requestedCategory ? (categoryNamesFr[requestedCategory] ?? "établissement") : "établissement";
       const distinctCities = [...new Set(categoryCatalog.map((row) => row.city).filter(Boolean))];
-      if (!geo.city && distinctCities.length > 1) {
+      // Skip city/commune interrogation when the client already named a dish/service and we have hits elsewhere.
+      if (!geo.city && distinctCities.length > 1 && offerHits.length === 0) {
         found = [];
         facts = `Avec plaisir ! Dans quelle ville souhaitez-vous trouver un ${label} ? (${distinctCities.slice(0, 6).join(", ")})`;
       } else {
@@ -695,14 +798,14 @@ export async function groundedLiveReply(input: {
           ? categoryCatalog.filter((row) => normalize(row.city) === normalize(geo.city!))
           : categoryCatalog;
         const communes = [...new Set(scoped.map((row) => row.commune).filter(Boolean))];
-        if (!geo.commune && communes.length > 1) {
+        if (!geo.commune && communes.length > 1 && offerHits.length === 0) {
           found = [];
           facts = `Dans quelle commune ou quel quartier${geo.city ? ` de ${geo.city}` : ""} souhaitez-vous aller ? (${communes.slice(0, 8).join(", ")})`;
         } else {
           if (geo.commune) {
             scoped = scoped.filter((row) => normalize(row.commune) === normalize(geo.commune!));
           }
-          if (requestedCategory === "restaurant" && !cuisine && scoped.length > 1) {
+          if (requestedCategory === "restaurant" && !cuisine && !offerNeedle && scoped.length > 1) {
             found = [];
             facts = "Quel type de cuisine préférez-vous (congolaise, chinoise, italienne, grill, pizza, poisson…) ?";
           } else {
@@ -722,14 +825,32 @@ export async function groundedLiveReply(input: {
   else if (intent === "availability") {
     facts = `${policy.availability}${found.length ? `\n\n${listEstablishments(found)}` : ""}`;
   } else if (intent === "action") {
+    const journeyBiz = journey.business_id
+      ? input.catalog.find((b) => b.id === journey.business_id)
+      : undefined;
+    const journeyBizOk = journeyBiz
+      && (!requestedCategory || journeyBiz.category === requestedCategory)
+      ? journeyBiz
+      : undefined;
     const resolvedBiz = found.length === 1 && found[0]
       ? found[0]
-      : journey.business_id
-        ? input.catalog.find((b) => b.id === journey.business_id)
-        : undefined;
+      : journeyBizOk;
     if (!resolvedBiz) {
-      facts = "Quel établissement souhaitez-vous réserver ?";
-      clarification = { missingFields: ["business"] };
+      if (offerHits.length > 0 && found.length > 0) {
+        facts = [
+          `Le client veut commander/réserver « ${offerNeedle} ». Offres trouvées :`,
+          formatOfferHits(offerHits),
+          "Établissements possibles :",
+          listEstablishments(found),
+          "Demande-lui de choisir un établissement (ou propose le carrousel), sans parler d'hôtel si ce sont des restaurants.",
+        ].join("\n");
+        clarification = { missingFields: ["business"] };
+      } else {
+        facts = requestedCategory === "restaurant"
+          ? "Quel restaurant souhaitez-vous pour cette commande ?"
+          : "Quel établissement souhaitez-vous réserver ?";
+        clarification = { missingFields: ["business"] };
+      }
     } else {
       const business = resolvedBiz;
       found = [business];
@@ -894,6 +1015,13 @@ export async function groundedLiveReply(input: {
     ].join("\n\n");
   }
 
+  if (offerHits.length > 0 && intent !== "discover" && !facts.includes("Offres publiées correspondant")) {
+    facts = [
+      `Offres publiées correspondant à « ${offerNeedle} » (prix NEXORA) :`,
+      formatOfferHits(offerHits),
+      facts,
+    ].filter(Boolean).join("\n\n");
+  }
   if (bookingFacts && (asksBookingStatus || (intent !== "action" && intent !== "greeting"))) {
     facts = [bookingFacts, facts].filter(Boolean).join("\n\n");
   }
@@ -922,19 +1050,34 @@ export async function groundedLiveReply(input: {
     const lastAssistant = [...snippet].reverse().find((t) => t.role !== "client")?.body ?? input.previous;
     const alreadySentForm = /\b(?:formulaire|remplissez directement)\b/i.test(normalize(lastAssistant));
     const directForm = Boolean(business && formBusinessId && !clarification?.unavailable && !alreadySentForm);
+    const pickList = (found.length > 0 ? found : categoryCatalog).slice(0, 6);
+    const actionBusinesses = directForm || business
+      ? []
+      : pickList.map(({ id, name, city, commune, category }) => ({ id, name, city, commune, category }));
+    const offerLead = offerHits.length > 0
+      ? formatForWhatsApp(
+          [
+            offerNeedle ? `J'ai trouvé des offres pour *${offerNeedle}* :` : "Voici les offres trouvées :",
+            formatOfferHits(offerHits),
+            actionBusinesses.length > 1
+              ? "Choisissez un établissement ci-dessous pour commander ou réserver."
+              : actionBusinesses.length === 1
+                ? `Je peux vous ouvrir *${actionBusinesses[0]!.name}* pour finaliser.`
+                : "Indiquez l'établissement souhaité.",
+          ].join("\n"),
+        )
+      : null;
     const text = formatForWhatsApp(
       directForm
         ? `Parfait ! Remplissez directement le formulaire ci-dessous pour finaliser votre demande chez *${business!.name}*.`
-        : composeActionClarification({
+        : offerLead
+          || composeActionClarification({
             ...(business ? { business } : {}),
             missingFields: clarification?.missingFields ?? ["intent"],
             ...(clarification?.unavailable ? { unavailable: true } : {}),
             ...(clarification?.unavailableText ? { unavailableText: clarification.unavailableText } : {}),
           }),
     );
-    const actionBusinesses = directForm || business
-      ? []
-      : categoryCatalog.slice(0, 6).map(({ id, name, city, commune, category }) => ({ id, name, city, commune, category }));
     return {
       configured: true,
       text,
@@ -945,10 +1088,15 @@ export async function groundedLiveReply(input: {
       formBusinessId: directForm ? formBusinessId : null,
       formCategory: directForm ? formCategory : null,
       selectedOfferId,
-      offerGroup: activeOfferGroup,
+      offerGroup: activeOfferGroup || (requestedCategory === "restaurant" ? "menu" : ""),
       prefilledData: journey.prefilled_data,
       journey,
-      businesses: actionBusinesses,
+      businesses: actionBusinesses.length > 0
+        ? await Promise.all(actionBusinesses.map(async (b) => {
+            const full = input.catalog.find((row) => row.id === b.id);
+            return full ? businessCard(full) : { ...b, cover_path: null };
+          }))
+        : [],
       interactiveMode: directForm ? "form" : actionBusinesses.length > 0 ? "discover" : "none",
     };
   }

@@ -220,17 +220,6 @@ function isFoodOnlyExtraField(field: FormField): boolean {
   return isAllergyOrDietaryField(field) || field.key === "delivery_address";
 }
 
-function nexoraWhatsappDigits(): string {
-  const raw = import.meta.env.VITE_NEXORA_WHATSAPP_NUMBER;
-  return typeof raw === "string" ? raw.replace(/\D/g, "") : "";
-}
-
-function nexoraWhatsappUrl(reference: string): string | null {
-  const digits = nexoraWhatsappDigits();
-  if (!digits) return null;
-  const text = `Bonjour NEXORA — ma demande est enregistrée (réf. ${reference}). Merci !`;
-  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
-}
 
 function getOfferOptions(offer: UnifiedCatalogOffer | null): OfferOption[] {
   if (!offer || !Array.isArray(offer.offer_options)) return [];
@@ -288,7 +277,6 @@ function BookingEnginePage() {
   const [paymentPhone, setPaymentPhone] = useState("");
   const [paymentState, setPaymentState] = useState<PaymentState | null>(null);
   const [paymentBusy, setPaymentBusy] = useState(false);
-  const [whatsappRedirectSec, setWhatsappRedirectSec] = useState<number | null>(null);
 
   // Load token data & sign all gallery/cover images
   useEffect(() => {
@@ -462,29 +450,6 @@ function BookingEnginePage() {
   useEffect(() => {
     setDetailImgIdx(0);
   }, [selectedOffer?.id]);
-
-  useEffect(() => {
-    if (level !== "confirmed" || !result?.reference) {
-      setWhatsappRedirectSec(null);
-      return;
-    }
-    const url = nexoraWhatsappUrl(result.reference);
-    if (!url) {
-      setWhatsappRedirectSec(null);
-      return;
-    }
-    setWhatsappRedirectSec(3);
-    const redirectTimer = window.setTimeout(() => {
-      window.location.assign(url);
-    }, 3000);
-    const tick = window.setInterval(() => {
-      setWhatsappRedirectSec((s) => (s !== null && s > 0 ? s - 1 : 0));
-    }, 1000);
-    return () => {
-      window.clearTimeout(redirectTimer);
-      window.clearInterval(tick);
-    };
-  }, [level, result?.reference]);
 
   // Auto-select required options when entering an offer
   useEffect(() => {
@@ -882,9 +847,6 @@ function BookingEnginePage() {
   const selectedOfferAmenities = selectedOffer
     ? extractAmenityKeys(selectedOffer.amenities, getOfferAttributes(selectedOffer))
     : [];
-
-  const whatsappUrl = result ? nexoraWhatsappUrl(result.reference) : null;
-  const whatsappConfigured = Boolean(nexoraWhatsappDigits());
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-[#F6F3EC] text-[#0E1B16] pb-28 antialiased">
@@ -2265,42 +2227,14 @@ function BookingEnginePage() {
                 </div>
               )}
 
-              <div className="space-y-2.5">
-                {whatsappConfigured && whatsappUrl ? (
-                  <a
-                    href={whatsappUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0B6B52] py-4 text-sm font-extrabold text-white shadow-lg transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-[#095944] active:scale-[0.98]"
-                  >
-                    <Phone className="h-5 w-5" />
-                    Continuer sur WhatsApp
-                  </a>
-                ) : (
-                  <button
-                    type="button"
-                    disabled
-                    className="flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-2xl bg-neutral-200 py-4 text-sm font-bold text-neutral-500"
-                  >
-                    <Phone className="h-5 w-5" />
-                    Continuer sur WhatsApp
-                  </button>
-                )}
-                {!whatsappConfigured && (
-                  <p className="text-center text-[11px] text-neutral-500">
-                    Lien WhatsApp indisponible — contactez NEXORA depuis votre conversation habituelle.
-                  </p>
-                )}
-                {whatsappConfigured && whatsappUrl && whatsappRedirectSec !== null && whatsappRedirectSec >= 0 && (
-                  <p className="rounded-xl bg-[#E2F1EC] px-3 py-2 text-center text-[11px] font-semibold text-[#0B6B52]">
-                    Redirection automatique vers WhatsApp
-                    {whatsappRedirectSec > 0 ? ` dans ${whatsappRedirectSec} s…` : "…"}
-                  </p>
-                )}
-              </div>
-
-              <div className="rounded-2xl border border-[#0B6B52]/15 bg-[#E2F1EC]/80 p-4 text-center text-xs leading-relaxed font-medium text-[#0B6B52]">
-                L’établissement a reçu votre demande dans son tableau de bord NEXORA. Vous pouvez fermer cette page après avoir rejoint WhatsApp.
+              <div className="rounded-2xl border border-[#0B6B52]/20 bg-[#E2F1EC] p-5 text-center space-y-2">
+                <p className="text-sm font-extrabold text-[#0B6B52]">Notification WhatsApp automatique</p>
+                <p className="text-xs leading-relaxed font-medium text-[#0E1B16]/80">
+                  Le détail de votre {result.reference_type === "order" ? "commande" : "demande"} (réf. {result.reference}) vous est envoyé automatiquement sur la conversation NEXORA. Vous n’avez rien à écrire.
+                </p>
+                <p className="text-[11px] text-[#0B6B52]/90">
+                  L’établissement a aussi reçu la demande dans son tableau de bord. Vous pouvez fermer cette page.
+                </p>
               </div>
             </div>
           </div>

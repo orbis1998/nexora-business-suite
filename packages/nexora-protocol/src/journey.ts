@@ -593,13 +593,27 @@ export function transitionJourney(current: JourneySnapshot, event: JourneyEvent,
     next.prefilled_data = { ...next.prefilled_data, ...extracted };
 
     // Détection de catégorie / opération si encore en découverte
-    if (/\b(hotel|chambre|suite|salle de conference|reception)\b/.test(low)) next.requested_category = "hotel";
-    else if (/\b(coiff|salon|beaute|manucure|pedicure|tresse|brushing|maquillage|barbier)\b/.test(low)) next.requested_category = "beauty";
-    else if (/\b(appartement|meuble|studio|villa|logement)\b/.test(low)) next.requested_category = "apartment";
-    else if (/\b(restaurant|manger|plat|menu|repas|commander|table|diner|dejeuner)\b/.test(low)) next.requested_category = "restaurant";
+    // Food/order before hotel — "commander une pizza" must not stay stuck on a prior hotel.
+    if (/\b(restaurant|manger|plat|menu|repas|commander|commande|table|diner|dejeuner|pizza|sushi|burger|brochette|grillade|emporter|livraison)\b/.test(low)) {
+      if (next.requested_category && next.requested_category !== "restaurant" && next.business_id) {
+        next.business_id = null;
+        next.selected_offer_id = null;
+        next.selected_offer_name = "";
+        next.selected_offer_price_cents = null;
+        next.offer_group = "";
+        next.state = "DISCOVERY";
+      }
+      next.requested_category = "restaurant";
+    } else if (/\b(hotel|chambre|suite|salle de conference|salle de reception|reception)\b/.test(low)) {
+      next.requested_category = "hotel";
+    } else if (/\b(coiff|salon|beaute|manucure|pedicure|tresse|brushing|maquillage|barbier)\b/.test(low)) {
+      next.requested_category = "beauty";
+    } else if (/\b(appartement|meuble|studio|villa|logement)\b/.test(low)) {
+      next.requested_category = "apartment";
+    }
 
-    if (/\b(commander|commande|livraison|plat|repas)\b/.test(low)) next.requested_operation = "order";
-    else if (/\b(louer|location|salle|appartement|studio|villa)\b/.test(low)) next.requested_operation = "rental";
+    if (/\b(commander|commande|livraison|plat|repas|pizza)\b/.test(low)) next.requested_operation = "order";
+    else if (/\b(louer|location|appartement|studio|villa)\b/.test(low)) next.requested_operation = "rental";
     else if (/\b(rendez-vous|rdv|coiff|manucure|soin)\b/.test(low)) next.requested_operation = "appointment";
     else if (/\b(reserver|reservation|chambre|table)\b/.test(low)) next.requested_operation = "reservation";
 
