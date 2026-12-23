@@ -520,6 +520,14 @@ export async function attachLiveAssistant(
             }
           }
 
+          const wantsOrderIntent = /\b(commander|commande|plat|plats|livraison|emporter|menu|repas)\b/i.test(
+            `${reply.text ?? ""}\n${outboundText}`,
+          );
+          const finalizeCtaLabel = reply.form_category === "restaurant" && (reply.offer_group === "menu" || wantsOrderIntent)
+            ? "Commander"
+            : reply.form_category === "beauty"
+              ? "Prendre RDV"
+              : "Réserver";
           const catalogCtaLabel = reply.offer_group === "space"
             ? "Voir les espaces disponibles"
             : reply.form_category === "hotel"
@@ -528,7 +536,9 @@ export async function attachLiveAssistant(
                 ? "Voir les logements disponibles"
                 : reply.form_category === "beauty"
                   ? "Voir les prestations"
-                  : "Découvrir le menu";
+                  : wantsOrderIntent
+                    ? "Commander"
+                    : "Découvrir le menu";
 
           // For voice notes: send spoken reply first, then deliver native Web App CTA button / link seamlessly!
           if (audioOut && client.sendPtt) {
@@ -540,11 +550,11 @@ export async function attachLiveAssistant(
                 body: interactiveMode === "form"
                   ? "Votre formulaire pré-rempli est prêt :"
                   : "Découvrez les offres disponibles en images :",
-                urlChoices: [{ type: "url", label: interactiveMode === "form" ? "Finaliser la réservation" : catalogCtaLabel, url: generatedFormUrl }],
+                urlChoices: [{ type: "url", label: interactiveMode === "form" ? finalizeCtaLabel : catalogCtaLabel, url: generatedFormUrl }],
               });
               const ctaSent = await trySendInteractive(ctaDoc, "voice-webapp-cta");
               if (!ctaSent) {
-                await client.sendText(chat, `👉 ${interactiveMode === "form" ? "Ouvrir votre formulaire pré-rempli" : catalogCtaLabel} : ${generatedFormUrl}`).catch(() => undefined);
+                await client.sendText(chat, `👉 ${interactiveMode === "form" ? finalizeCtaLabel : catalogCtaLabel} : ${generatedFormUrl}`).catch(() => undefined);
               }
             }
           } else if (interactiveMode === "form") {
@@ -561,7 +571,7 @@ export async function attachLiveAssistant(
                   conversationId: convKey,
                   body: outboundText.trim().slice(0, 900) || placeLabel,
                   imageUrl: coverUrl,
-                  urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
+                  urlChoices: [{ type: "url", label: finalizeCtaLabel, url: generatedFormUrl }],
                 });
                 result = await trySendInteractive(coverCta, "form-cover-cta");
                 if (!result) {
@@ -572,7 +582,7 @@ export async function attachLiveAssistant(
                     cards: [{
                       body: placeLabel.slice(0, 200),
                       imageUrl: coverUrl,
-                      urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
+                      urlChoices: [{ type: "url", label: finalizeCtaLabel, url: generatedFormUrl }],
                     }],
                   });
                   result = await trySendInteractive(cardDoc, "form-cover-carousel");
@@ -586,7 +596,7 @@ export async function attachLiveAssistant(
                   kind: "buttons",
                   conversationId: convKey,
                   body: outboundText.trim().slice(0, 1000),
-                  urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
+                  urlChoices: [{ type: "url", label: finalizeCtaLabel, url: generatedFormUrl }],
                 });
                 result = await trySendInteractive(ctaDoc, "form-url-cta");
               }
@@ -670,7 +680,7 @@ export async function attachLiveAssistant(
                     conversationId: convKey,
                     body: outboundText.slice(0, 900) || placeLabel,
                     imageUrl: coverUrl,
-                    urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
+                    urlChoices: [{ type: "url", label: finalizeCtaLabel, url: generatedFormUrl }],
                   });
                   result = await trySendInteractive(coverCta, "single-business-cover-cta");
                   if (!result) {
@@ -681,7 +691,7 @@ export async function attachLiveAssistant(
                       cards: [{
                         body: placeLabel.slice(0, 200),
                         imageUrl: coverUrl,
-                        urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
+                        urlChoices: [{ type: "url", label: finalizeCtaLabel, url: generatedFormUrl }],
                       }],
                     });
                     result = await trySendInteractive(cardDoc, "single-business-cover-carousel");
@@ -695,7 +705,7 @@ export async function attachLiveAssistant(
                     kind: "buttons",
                     conversationId: convKey,
                     body: outboundText.slice(0, 1000),
-                    urlChoices: [{ type: "url", label: "Finaliser la réservation", url: generatedFormUrl }],
+                    urlChoices: [{ type: "url", label: finalizeCtaLabel, url: generatedFormUrl }],
                   });
                   result = await trySendInteractive(ctaDoc, "single-business-webapp-cta");
                 }
@@ -722,39 +732,81 @@ export async function attachLiveAssistant(
                 outboundText = `${outboundText.trim()}\n\n👉 ${catalogCtaLabel} : ${generatedFormUrl}`;
               }
             } else if (businesses.length > 1) {
-              const signedCards = (await Promise.all(businesses.slice(0, 5).map(async (b) => {
-                const imageUrl = b.cover_path ? await signStoragePath(b.cover_path) : null;
-                return { business: b, imageUrl };
-              }))).filter((entry): entry is { business: typeof businesses[number]; imageUrl: string } =>
-                Boolean(entry.imageUrl && /^https:\/\/.+/i.test(entry.imageUrl)),
+              const wantsOrderCta = /\b(commander|commande|plat|plats|livraison|emporter|menu|repas)\b/i.test(
+                `${outboundText}\n${reply.text ?? ""}`,
               );
+              const ctaForCategory = (category: string) => {
+                if (category === "restaurant") return wantsOrderCta ? "Commander" : "Réserver";
+                if (category === "beauty") return "Prendre RDV";
+                return "Réserver";
+              };
+              const modeQuery = (category: string) => {
+                if (category !== "restaurant") return "";
+                return wantsOrderCta ? "?mode=order" : "?mode=table";
+              };
+              const cardsWithUrls = await Promise.all(businesses.slice(0, 5).map(async (b) => {
+                const imageUrl = b.cover_path ? await signStoragePath(b.cover_path) : null;
+                let formUrl: string | null = null;
+                if (appUrl) {
+                  try {
+                    const token = await rpcDirect<string | null>("create_booking_form_token", {
+                      p_business_id: b.id,
+                      p_category: b.category || "restaurant",
+                      p_customer_wa_id: chat,
+                      p_customer_phone: phoneFromChat(chat),
+                      p_conversation_id: conversation,
+                      p_offer_id: null,
+                      p_offer_group: "",
+                      p_prefilled_data: {},
+                      p_journey_id: persistedJourneyId,
+                    });
+                    if (token) formUrl = `${appUrl}/r/${token}${modeQuery(b.category)}`;
+                  } catch (error) {
+                    console.warn(`openwa:discover-token-failed biz=${b.id.slice(0, 8)} ${safeStage(error)}`);
+                  }
+                }
+                return { business: b, imageUrl, formUrl };
+              }));
+              const signedCards = cardsWithUrls.filter((entry): entry is {
+                business: typeof businesses[number];
+                imageUrl: string;
+                formUrl: string;
+              } => Boolean(entry.imageUrl && entry.formUrl && /^https:\/\/.+/i.test(entry.imageUrl)));
               if (signedCards.length >= 2) {
                 const renderedCarousel = renderInteractive({
                   kind: "carousel",
                   conversationId: convKey,
                   body: outboundText.slice(0, 1000),
-                  cards: signedCards.map(({ business: b, imageUrl }) => ({
+                  cards: signedCards.map(({ business: b, imageUrl, formUrl }) => ({
                     body: `${b.name}${b.commune || b.city ? ` · ${b.commune || b.city}` : ""}`.slice(0, 200),
                     imageUrl,
-                    // Reply "Choisir" opens the Web App on the next turn for that establishment.
-                    choices: [{ key: `ch${b.id.slice(0, 6)}`, label: "Choisir" }],
+                    urlChoices: [{ type: "url" as const, label: ctaForCategory(b.category).slice(0, 24), url: formUrl }],
                   })),
                 });
                 result = await trySendInteractive(renderedCarousel, "discover-carousel");
               }
               if (!result) {
-                const renderedList = renderInteractive({
-                  kind: "list",
-                  conversationId: convKey,
-                  body: outboundText.slice(0, 1000),
-                  buttonLabel: "Voir les établissements",
-                  rows: businesses.slice(0, 6).map((b, idx) => ({
-                    key: `ls${idx}${b.id.slice(0, 4)}`,
-                    title: b.name.slice(0, 24),
-                    description: [b.category, b.commune || b.city].filter(Boolean).join(" · ").slice(0, 72),
-                  })),
-                });
-                result = await trySendInteractive(renderedList, "discover-list");
+                const withUrls = cardsWithUrls.filter((entry) => entry.formUrl);
+                if (withUrls.length > 0) {
+                  const linkLines = withUrls.slice(0, 6).map(({ business: b, formUrl }) =>
+                    `• *${b.name}* — ${ctaForCategory(b.category)} : ${formUrl}`,
+                  );
+                  outboundText = `${outboundText.trim()}\n\n${linkLines.join("\n")}`;
+                  result = await client.sendText(chat, outboundText.slice(0, 4000));
+                } else {
+                  const renderedList = renderInteractive({
+                    kind: "list",
+                    conversationId: convKey,
+                    body: outboundText.slice(0, 1000),
+                    buttonLabel: "Voir les établissements",
+                    rows: businesses.slice(0, 6).map((b, idx) => ({
+                      key: `ls${idx}${b.id.slice(0, 4)}`,
+                      title: b.name.slice(0, 24),
+                      description: [b.category, b.commune || b.city].filter(Boolean).join(" · ").slice(0, 72),
+                    })),
+                  });
+                  result = await trySendInteractive(renderedList, "discover-list");
+                }
               }
             }
           }

@@ -201,6 +201,37 @@ function mediaUrl(path: string | undefined | null, signedUrls: Record<string, st
   return signedUrls[value] || "";
 }
 
+function fieldKeyBlob(field: FormField): string {
+  return `${field.id} ${field.key} ${field.label}`
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "");
+}
+
+/** Allergy / dietary detail fields — restaurant checkouts only. */
+function isAllergyOrDietaryField(field: FormField): boolean {
+  const blob = fieldKeyBlob(field);
+  return /allerg|alimentair|dietary|nourriture|intoleran|regime|gluten|vegeta|vegan|halal|kosher|menu_pref|food_pref|sans[_\s-]?piment/.test(
+    blob,
+  );
+}
+
+function isFoodOnlyExtraField(field: FormField): boolean {
+  return isAllergyOrDietaryField(field) || field.key === "delivery_address";
+}
+
+function nexoraWhatsappDigits(): string {
+  const raw = import.meta.env.VITE_NEXORA_WHATSAPP_NUMBER;
+  return typeof raw === "string" ? raw.replace(/\D/g, "") : "";
+}
+
+function nexoraWhatsappUrl(reference: string): string | null {
+  const digits = nexoraWhatsappDigits();
+  if (!digits) return null;
+  const text = `Bonjour NEXORA — ma demande est enregistrée (réf. ${reference}). Merci !`;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+}
+
 function getOfferOptions(offer: UnifiedCatalogOffer | null): OfferOption[] {
   if (!offer || !Array.isArray(offer.offer_options)) return [];
   return offer.offer_options;
@@ -257,6 +288,7 @@ function BookingEnginePage() {
   const [paymentPhone, setPaymentPhone] = useState("");
   const [paymentState, setPaymentState] = useState<PaymentState | null>(null);
   const [paymentBusy, setPaymentBusy] = useState(false);
+  const [whatsappRedirectSec, setWhatsappRedirectSec] = useState<number | null>(null);
 
   // Load token data & sign all gallery/cover images
   useEffect(() => {
@@ -310,8 +342,13 @@ function BookingEnginePage() {
         if (parsed.offer_group === "space") setActiveTab("spaces");
         else setActiveTab("rooms");
       } else if (parsed.category === "restaurant") {
-        if (parsed.offer_group === "table") {
+        const urlMode = typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("mode")
+          : null;
+        if (urlMode === "table" || parsed.offer_group === "table") {
           setRestaurantMode("table");
+        } else if (urlMode === "order" || parsed.offer_group === "menu") {
+          setRestaurantMode("order");
         } else {
           setRestaurantMode("order");
         }
@@ -426,6 +463,29 @@ function BookingEnginePage() {
     setDetailImgIdx(0);
   }, [selectedOffer?.id]);
 
+  useEffect(() => {
+    if (level !== "confirmed" || !result?.reference) {
+      setWhatsappRedirectSec(null);
+      return;
+    }
+    const url = nexoraWhatsappUrl(result.reference);
+    if (!url) {
+      setWhatsappRedirectSec(null);
+      return;
+    }
+    setWhatsappRedirectSec(3);
+    const redirectTimer = window.setTimeout(() => {
+      window.location.assign(url);
+    }, 3000);
+    const tick = window.setInterval(() => {
+      setWhatsappRedirectSec((s) => (s !== null && s > 0 ? s - 1 : 0));
+    }, 1000);
+    return () => {
+      window.clearTimeout(redirectTimer);
+      window.clearInterval(tick);
+    };
+  }, [level, result?.reference]);
+
   // Auto-select required options when entering an offer
   useEffect(() => {
     const opts = getOfferOptions(selectedOffer);
@@ -486,15 +546,24 @@ function BookingEnginePage() {
     if (!data) return [];
     const schema = data.form_schema?.sections?.length
       ? data.form_schema
-      : defaultFormSchemaForCategory(data.category, data.business_id);
+      : defaultFormSchemaForCategory(data.business_id, data.category, data.offer_group ?? "");
     const builtInKeys = new Set([
       "customer_name", "customer_phone", "phone", "arrival", "departure", "date", "time",
       "guests", "notes", "mode", "delivery_address", "staff_id",
     ]);
+    const isRestaurant = data.category === "restaurant";
+    const showRestaurantOrderExtras = isRestaurant && restaurantMode === "order";
     return schema.sections
       .flatMap((section) => section.fields)
-      .filter((f) => f.enabled !== false && !builtInKeys.has(f.key) && !builtInKeys.has(f.id));
-  }, [data]);
+      .filter((f) => {
+        if (f.enabled === false || builtInKeys.has(f.key) || builtInKeys.has(f.id)) return false;
+        // Allergies / dietary: every restaurant checkout (order + table), never hotel/apartment/beauty
+        if (isAllergyOrDietaryField(f)) return isRestaurant;
+        // Remaining food-only extras (e.g. delivery-related): restaurant order only
+        if (isFoodOnlyExtraField(f)) return showRestaurantOrderExtras;
+        return true;
+      });
+  }, [data, restaurantMode]);
 
   function toggleOption(opt: OfferOption) {
     setSelectedOptsMap((prev) => {
@@ -814,24 +883,27 @@ function BookingEnginePage() {
     ? extractAmenityKeys(selectedOffer.amenities, getOfferAttributes(selectedOffer))
     : [];
 
+  const whatsappUrl = result ? nexoraWhatsappUrl(result.reference) : null;
+  const whatsappConfigured = Boolean(nexoraWhatsappDigits());
+
   return (
-    <div className="min-h-screen bg-[#F6F3EC] text-[#0E1B16] pb-28">
-      <div className="mx-auto max-w-lg min-h-screen bg-[#F6F3EC] sm:shadow-2xl sm:border-x sm:border-black/5">
+    <div className="min-h-screen overflow-x-hidden bg-[#F6F3EC] text-[#0E1B16] pb-28 antialiased">
+      <div className="mx-auto max-w-lg min-h-screen overflow-x-hidden bg-[#F6F3EC] sm:shadow-2xl sm:border-x sm:border-black/5">
         {/* ============================================================
             NIVEAU 1 — CATALOGUE DE L'ÉTABLISSEMENT
            ============================================================ */}
         {level === "catalog" && (
           <div>
             {/* Full-bleed Hero Card (inspired by Mockup Phone #2) */}
-            <div className="relative h-64 w-full overflow-hidden bg-[#0E1B16]">
+            <div className="relative aspect-[16/11] w-full max-w-full overflow-hidden bg-[#0E1B16] sm:aspect-auto sm:h-64">
               {heroImageUrl ? (
                 <img
                   src={heroImageUrl}
                   alt={data.business_name}
-                  className="h-full w-full object-cover opacity-90"
+                  className="absolute inset-0 size-full object-cover opacity-90"
                 />
               ) : (
-                <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#0E1B16] via-[#13382C] to-[#0B6B52]">
+                <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#0E1B16] via-[#13382C] to-[#0B6B52]">
                   {data.category === "hotel" && <Building2 className="h-14 w-14 text-emerald-300/60" />}
                   {data.category === "apartment" && <Home className="h-14 w-14 text-emerald-300/60" />}
                   {data.category === "restaurant" && <UtensilsCrossed className="h-14 w-14 text-emerald-300/60" />}
@@ -875,14 +947,14 @@ function BookingEnginePage() {
             </div>
 
             {/* White rounded content sheet */}
-            <div className="-mt-4 relative rounded-t-3xl bg-[#F6F3EC] px-4 pt-5 space-y-5">
+            <div className="-mt-4 relative space-y-5 overflow-hidden rounded-t-3xl bg-[#F6F3EC] px-4 pt-5">
               {/* Restaurant mode switcher: Commander vs Réserver une table */}
               {data.category === "restaurant" && (
                 <div className="grid grid-cols-2 gap-2 rounded-2xl bg-white p-1.5 shadow-xs border border-black/5">
                   <button
                     type="button"
                     onClick={() => setRestaurantMode("order")}
-                    className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold transition ${
+                    className={`flex items-center justify-center gap-2 rounded-xl px-2 py-3 text-xs font-bold transition-all duration-300 ${
                       restaurantMode === "order"
                         ? "bg-[#0B6B52] text-white shadow-xs"
                         : "text-neutral-600 hover:bg-[#F6F3EC]"
@@ -896,7 +968,7 @@ function BookingEnginePage() {
                       setRestaurantMode("table");
                       setLevel("checkout");
                     }}
-                    className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold transition ${
+                    className={`flex items-center justify-center gap-2 rounded-xl px-2 py-3 text-xs font-bold transition-all duration-300 ${
                       restaurantMode === "table"
                         ? "bg-[#0B6B52] text-white shadow-xs"
                         : "text-neutral-600 hover:bg-[#F6F3EC]"
@@ -909,7 +981,7 @@ function BookingEnginePage() {
 
               {/* Category Tabs */}
               {catalogTabs.length > 1 && (
-                <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+                <div className="-mx-1 flex gap-2.5 overflow-x-auto px-1 pb-1.5 no-scrollbar">
                   {catalogTabs.map((t) => {
                     const isActive = activeTab === t.id;
                     return (
@@ -931,7 +1003,7 @@ function BookingEnginePage() {
                           });
                           if (firstMatch) setSelectedOfferId(firstMatch.id);
                         }}
-                        className={`shrink-0 rounded-full px-4 py-2 text-xs font-bold transition ${
+                        className={`shrink-0 rounded-full px-4 py-2.5 text-xs font-bold tracking-wide transition-all duration-300 ${
                           isActive
                             ? "bg-[#0B6B52] text-white shadow-xs"
                             : "bg-white text-neutral-700 border border-black/5 hover:bg-[#E2F1EC]"
@@ -964,7 +1036,7 @@ function BookingEnginePage() {
                     return (
                       <div
                         key={offer.id}
-                        className="flex gap-3.5 rounded-2xl bg-white p-3 shadow-xs border border-black/5 transition hover:border-[#0B6B52]/40"
+                        className="flex max-w-full min-w-0 gap-3 overflow-hidden rounded-2xl bg-white p-3 shadow-xs border border-black/5 transition-all duration-300 hover:border-[#0B6B52]/40"
                       >
                         <button
                           type="button"
@@ -972,24 +1044,24 @@ function BookingEnginePage() {
                             setSelectedOfferId(offer.id);
                             setLevel("detail");
                           }}
-                          className="relative h-28 w-28 shrink-0 overflow-hidden rounded-2xl bg-neutral-100 ring-1 ring-black/5"
+                          className="relative aspect-square w-[28%] max-w-[6.75rem] min-w-[5.25rem] shrink-0 overflow-hidden rounded-2xl bg-neutral-100 ring-1 ring-black/5"
                         >
                           {imgUrl ? (
-                            <img src={imgUrl} alt={offer.name} className="h-full w-full object-cover" />
+                            <img src={imgUrl} alt={offer.name} className="absolute inset-0 size-full object-cover" />
                           ) : heroImageUrl ? (
-                            <img src={heroImageUrl} alt="" className="h-full w-full object-cover opacity-80" />
+                            <img src={heroImageUrl} alt="" className="absolute inset-0 size-full object-cover opacity-80" />
                           ) : (
-                            <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#E2F1EC] to-[#F6F3EC] text-[#0B6B52]/45">
+                            <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#E2F1EC] to-[#F6F3EC] text-[#0B6B52]/45">
                               <UtensilsCrossed className="h-7 w-7" />
                             </div>
                           )}
                           {qtyInCart > 0 && (
-                            <span className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-[#0B6B52] text-xs font-extrabold text-white shadow">
+                            <span className="absolute right-1.5 top-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-[#0B6B52] text-xs font-extrabold text-white shadow">
                               {qtyInCart}
                             </span>
                           )}
                         </button>
-                        <div className="flex flex-1 flex-col justify-between min-w-0">
+                        <div className="flex min-w-0 flex-1 flex-col justify-between overflow-hidden">
                           <div
                             onClick={() => {
                               setSelectedOfferId(offer.id);
@@ -1043,7 +1115,7 @@ function BookingEnginePage() {
               ) : (
                 /* HOTEL / APARTMENT / BEAUTY: Horizontal Tactile Carousel + Amenities Icon Grid (Mockup Phone #2!) */
                 <div className="space-y-4">
-                  <div className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory">
+                  <div className="-mx-4 flex gap-3 overflow-x-auto overscroll-x-contain px-4 pb-2 snap-x snap-mandatory no-scrollbar">
                     {filteredOffers.map((offer) => {
                       const imgPath = getOfferGallery(offer)[0];
                       const imgUrl = mediaUrl(imgPath, signedUrls);
@@ -1053,17 +1125,17 @@ function BookingEnginePage() {
                           key={offer.id}
                           type="button"
                           onClick={() => setSelectedOfferId(offer.id)}
-                          className={`snap-start w-48 shrink-0 overflow-hidden rounded-2xl bg-white text-left transition ${
+                          className={`flex w-[11.5rem] max-w-[78vw] shrink-0 snap-start flex-col overflow-hidden rounded-2xl bg-white text-left transition-all duration-300 ${
                             active
                               ? "ring-2 ring-[#0B6B52] shadow-md"
                               : "border border-black/5 opacity-90 hover:opacity-100"
                           }`}
                         >
-                          <div className="relative h-32 w-full bg-neutral-100">
+                          <div className="relative aspect-[4/3] w-full overflow-hidden bg-neutral-100">
                             {imgUrl ? (
-                              <img src={imgUrl} alt={offer.name} className="h-full w-full object-cover" />
+                              <img src={imgUrl} alt={offer.name} className="absolute inset-0 size-full object-cover" />
                             ) : (
-                              <div className="flex h-full w-full items-center justify-center bg-[#E2F1EC] text-[#0B6B52]">
+                              <div className="absolute inset-0 flex items-center justify-center bg-[#E2F1EC] text-[#0B6B52]">
                                 {data.category === "beauty" ? (
                                   <Scissors className="h-7 w-7" />
                                 ) : (
@@ -1077,14 +1149,14 @@ function BookingEnginePage() {
                               </span>
                             )}
                           </div>
-                          <div className="p-3">
-                            <p className="truncate text-sm font-bold text-[#0E1B16]">{offer.name}</p>
-                            <p className="mt-0.5 text-xs font-extrabold text-[#0B6B52]">
+                          <div className="flex min-h-0 flex-col gap-0.5 overflow-hidden p-3">
+                            <p className="truncate text-sm font-bold leading-snug text-[#0E1B16]">{offer.name}</p>
+                            <p className="truncate text-xs font-extrabold text-[#0B6B52]">
                               {formatOfferPrice(offer)}
                             </p>
                             {offer.duration_minutes ? (
                               <p className="mt-0.5 flex items-center gap-1 text-[11px] text-neutral-500">
-                                <Clock className="h-3 w-3" /> {offer.duration_minutes} min
+                                <Clock className="h-3 w-3 shrink-0" /> {offer.duration_minutes} min
                               </p>
                             ) : null}
                           </div>
@@ -1209,7 +1281,7 @@ function BookingEnginePage() {
         {level === "detail" && selectedOffer && (
           <div>
             {/* Multi-image Gallery */}
-            <div className="relative h-72 w-full bg-[#0E1B16]">
+            <div className="relative aspect-[16/11] w-full max-w-full overflow-hidden bg-[#0E1B16]">
               {(() => {
                 const gallery = getOfferGallery(selectedOffer);
                 const curPath = gallery[detailImgIdx];
@@ -1217,16 +1289,16 @@ function BookingEnginePage() {
                 return (
                   <>
                     {curUrl ? (
-                      <img src={curUrl} alt={selectedOffer.name} className="h-full w-full object-cover" />
+                      <img src={curUrl} alt={selectedOffer.name} className="absolute inset-0 size-full object-cover" />
                     ) : (
-                      <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#0E1B16] to-[#0B6B52] text-emerald-200">
+                      <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#0E1B16] to-[#0B6B52] text-emerald-200">
                         <Sparkles className="h-12 w-12" />
                       </div>
                     )}
                     <button
                       type="button"
                       onClick={() => setLevel("catalog")}
-                      className="absolute left-4 top-4 inline-flex items-center gap-1.5 rounded-full bg-black/55 px-3.5 py-2 text-xs font-bold text-white backdrop-blur-md"
+                      className="absolute left-4 top-4 z-10 inline-flex items-center gap-1.5 rounded-full bg-black/55 px-3.5 py-2 text-xs font-bold text-white backdrop-blur-md"
                     >
                       <ArrowLeft className="h-4 w-4" /> Catalogue
                     </button>
@@ -1235,18 +1307,18 @@ function BookingEnginePage() {
                         <button
                           type="button"
                           onClick={() => setDetailImgIdx((i) => (i - 1 + gallery.length) % gallery.length)}
-                          className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-black/50 p-2 text-white"
+                          className="absolute left-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/50 p-2 text-white"
                         >
                           <ChevronLeft className="h-5 w-5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => setDetailImgIdx((i) => (i + 1) % gallery.length)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-black/50 p-2 text-white"
+                          className="absolute right-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/50 p-2 text-white"
                         >
                           <ChevronRight className="h-5 w-5" />
                         </button>
-                        <span className="absolute bottom-6 right-4 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-bold text-white">
+                        <span className="absolute bottom-6 right-4 z-10 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-bold text-white">
                           {detailImgIdx + 1} / {gallery.length}
                         </span>
                       </>
@@ -1256,21 +1328,21 @@ function BookingEnginePage() {
               })()}
             </div>
 
-            <div className="-mt-4 relative rounded-t-3xl bg-[#F6F3EC] px-4 pt-5 space-y-5">
+            <div className="-mt-4 relative space-y-4 overflow-hidden rounded-t-3xl bg-[#F6F3EC] px-4 pt-5">
               {/* Thumbnails strip if multiple photos */}
               {getOfferGallery(selectedOffer).length > 1 && (
-                <div className="flex gap-2 overflow-x-auto pb-1">
+                <div className="flex gap-2 overflow-x-auto overscroll-x-contain pb-0.5">
                   {getOfferGallery(selectedOffer).map((p, idx) => (
                     <button
                       key={p}
                       type="button"
                       onClick={() => setDetailImgIdx(idx)}
-                      className={`h-14 w-20 shrink-0 overflow-hidden rounded-xl border-2 ${
+                      className={`relative h-14 w-20 shrink-0 overflow-hidden rounded-xl border-2 ${
                         idx === detailImgIdx ? "border-[#0B6B52]" : "border-transparent opacity-70"
                       }`}
                     >
                       {mediaUrl(p, signedUrls) && (
-                        <img src={mediaUrl(p, signedUrls)} alt="" className="h-full w-full object-cover" />
+                        <img src={mediaUrl(p, signedUrls)} alt="" className="absolute inset-0 size-full object-cover" />
                       )}
                     </button>
                   ))}
@@ -1577,15 +1649,15 @@ function BookingEnginePage() {
 
               {/* Selected Offer Mini-Card (Hotel, Apartment, Beauty) */}
               {!(data.category === "restaurant") && selectedOffer && (
-                <div className="flex items-center gap-3.5 rounded-2xl bg-white p-3.5 shadow-xs border border-black/5">
-                  <div className="h-16 w-20 shrink-0 overflow-hidden rounded-xl bg-neutral-100">
+                <div className="flex min-w-0 items-center gap-3.5 overflow-hidden rounded-2xl bg-white p-3.5 shadow-xs border border-black/5">
+                  <div className="relative h-16 w-20 shrink-0 overflow-hidden rounded-xl bg-neutral-100">
                     {(() => {
                       const p = getOfferGallery(selectedOffer)[0];
                       const u = mediaUrl(p, signedUrls) || heroImageUrl;
                       return u ? (
-                        <img src={u} alt={selectedOffer.name} className="h-full w-full object-cover" />
+                        <img src={u} alt={selectedOffer.name} className="absolute inset-0 size-full object-cover" />
                       ) : (
-                        <div className="flex h-full w-full items-center justify-center bg-[#E2F1EC] text-[#0B6B52]">
+                        <div className="absolute inset-0 flex items-center justify-center bg-[#E2F1EC] text-[#0B6B52]">
                           <Sparkles className="h-5 w-5" />
                         </div>
                       );
@@ -1726,13 +1798,13 @@ function BookingEnginePage() {
                       const thumbPath = getOfferGallery(entry.offer)[0];
                       const thumbUrl = mediaUrl(thumbPath, signedUrls);
                       return (
-                        <div key={entry.key} className="flex items-center justify-between gap-3 border-t border-neutral-100 pt-3">
+                        <div key={entry.key} className="flex min-w-0 items-center justify-between gap-3 overflow-hidden border-t border-neutral-100 pt-3">
                           <div className="flex min-w-0 items-center gap-3">
-                            <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-neutral-100">
+                            <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-neutral-100">
                               {thumbUrl ? (
-                                <img src={thumbUrl} alt="" className="h-full w-full object-cover" />
+                                <img src={thumbUrl} alt="" className="absolute inset-0 size-full object-cover" />
                               ) : (
-                                <div className="flex h-full w-full items-center justify-center text-[#0B6B52]/40">
+                                <div className="absolute inset-0 flex items-center justify-center text-[#0B6B52]/40">
                                   <UtensilsCrossed className="h-4 w-4" />
                                 </div>
                               )}
@@ -2091,17 +2163,21 @@ function BookingEnginePage() {
            ============================================================ */}
         {level === "confirmed" && result && (
           <div>
-            <div className="bg-[#0E1B16] px-5 pb-7 pt-6 text-white text-center">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#0D7A5F] text-white shadow-lg">
-                <CheckCircle2 className="h-8 w-8" />
+            <div className="bg-[#0E1B16] px-5 pb-8 pt-8 text-center text-white">
+              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-[#0D7A5F] text-white shadow-lg ring-4 ring-[#0D7A5F]/25">
+                <CheckCircle2 className="h-9 w-9" />
               </div>
-              <h1 className="mt-3 text-xl font-extrabold">Demande enregistrée !</h1>
-              <p className="mt-1 text-xs text-emerald-200">
-                Référence : <span className="font-mono font-bold text-white">{result.reference}</span>
+              <h1 className="mt-4 text-2xl font-extrabold tracking-tight">Demande enregistrée</h1>
+              <p className="mt-2 text-sm text-emerald-100/90">
+                Votre confirmation a été transmise à l’établissement.
+              </p>
+              <p className="mt-3 inline-flex items-center gap-2 rounded-full bg-black/25 px-4 py-1.5 text-xs text-emerald-100">
+                Référence
+                <span className="font-mono text-sm font-bold tracking-wide text-white">{result.reference}</span>
               </p>
             </div>
 
-            <div className="-mt-4 relative rounded-t-3xl bg-[#F6F3EC] px-4 pt-5 space-y-4">
+            <div className="-mt-4 relative rounded-t-3xl bg-[#F6F3EC] px-4 pt-6 space-y-4">
               <div className="rounded-2xl bg-white p-5 shadow-xs border border-black/5 space-y-2.5">
                 <div className="flex items-center justify-between text-xs text-neutral-500">
                   <span>Établissement</span>
@@ -2189,8 +2265,42 @@ function BookingEnginePage() {
                 </div>
               )}
 
-              <div className="rounded-2xl bg-[#E2F1EC] p-4 text-center text-xs font-medium text-[#0B6B52]">
-                Vous pouvez fermer cette fenêtre et retourner sur WhatsApp. L’établissement a reçu votre demande dans son tableau de bord NEXORA.
+              <div className="space-y-2.5">
+                {whatsappConfigured && whatsappUrl ? (
+                  <a
+                    href={whatsappUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0B6B52] py-4 text-sm font-extrabold text-white shadow-lg transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-[#095944] active:scale-[0.98]"
+                  >
+                    <Phone className="h-5 w-5" />
+                    Continuer sur WhatsApp
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    className="flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-2xl bg-neutral-200 py-4 text-sm font-bold text-neutral-500"
+                  >
+                    <Phone className="h-5 w-5" />
+                    Continuer sur WhatsApp
+                  </button>
+                )}
+                {!whatsappConfigured && (
+                  <p className="text-center text-[11px] text-neutral-500">
+                    Lien WhatsApp indisponible — contactez NEXORA depuis votre conversation habituelle.
+                  </p>
+                )}
+                {whatsappConfigured && whatsappUrl && whatsappRedirectSec !== null && whatsappRedirectSec >= 0 && (
+                  <p className="rounded-xl bg-[#E2F1EC] px-3 py-2 text-center text-[11px] font-semibold text-[#0B6B52]">
+                    Redirection automatique vers WhatsApp
+                    {whatsappRedirectSec > 0 ? ` dans ${whatsappRedirectSec} s…` : "…"}
+                  </p>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-[#0B6B52]/15 bg-[#E2F1EC]/80 p-4 text-center text-xs leading-relaxed font-medium text-[#0B6B52]">
+                L’établissement a reçu votre demande dans son tableau de bord NEXORA. Vous pouvez fermer cette page après avoir rejoint WhatsApp.
               </div>
             </div>
           </div>

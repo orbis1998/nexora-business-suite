@@ -779,7 +779,7 @@ export function defaultFormSchemaForCategory(businessId: string, category: strin
           id: "sec_beauty",
           title: "Préférences de soin",
           fields: [
-            { id: "f_hair_type", key: "preferences", label: "Préférences ou précisions", type: "textarea", required: false, enabled: true, placeholder: "Longueur, style souhaité, allergies éventuelles…" },
+            { id: "f_hair_type", key: "preferences", label: "Préférences ou précisions", type: "textarea", required: false, enabled: true, placeholder: "Longueur, style souhaité, sensibilités du cuir chevelu…" },
             { id: "f_first_visit", key: "first_visit", label: "C'est ma première visite", type: "checkbox", required: false, enabled: true },
           ],
         },

@@ -48,6 +48,7 @@ function ReservationsPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<ReservationRow | null>(null);
+  const [selectedOrder, setSelectedOrder] = useState<Record<string, unknown> | null>(null);
   const [popupTab, setPopupTab] = useState<"details" | "edit" | "note">("details");
   const [noteDraft, setNoteDraft] = useState("");
   const [edit, setEdit] = useState({
@@ -126,8 +127,12 @@ function ReservationsPage() {
   async function changeOrderStatus(orderId: string, nextStatus: string) {
     try {
       await callRpc("set_food_order_status", { p_id: orderId, p_status: nextStatus });
-      toast.success("Statut de commande mis à jour");
+      toast.success("Statut de commande mis à jour — le client est notifié automatiquement sur WhatsApp");
       await reloadOrders();
+      setSelectedOrder((current) => {
+        if (!current || String(current["id"] ?? "") !== orderId) return current;
+        return { ...current, status: nextStatus };
+      });
     } catch (caught) {
       toast.error(caught instanceof Error ? caught.message : "Mise à jour impossible");
     }
@@ -294,11 +299,16 @@ function ReservationsPage() {
                 const name = String(order["customer_name"] ?? "Client");
                 const mode = String(order["mode"] ?? "pickup");
                 const st = String(order["status"] ?? "received");
-                const total = Number(order["total_cents"] ?? 0);
+                const total = Number(order["computed_total_cents"] ?? order["total_cents"] ?? 0);
                 const createdAt = String(order["created_at"] ?? "");
                 const wa = displayWhatsAppContact(String(order["customer_phone"] ?? ""), String(order["customer_wa_id"] ?? ""));
+                const itemCount = Array.isArray(order["food_order_items"]) ? (order["food_order_items"] as unknown[]).length : 0;
                 return (
-                  <article key={id} className="rounded-2xl border border-border bg-card p-4 shadow-xs">
+                  <article
+                    key={id}
+                    onClick={() => setSelectedOrder(order)}
+                    className="group cursor-pointer rounded-2xl border border-border bg-card p-4 shadow-xs transition hover:border-primary/45 hover:shadow-md"
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <span className="rounded-md bg-secondary px-2 py-0.5 font-mono text-xs font-semibold">{ref || "CMD"}</span>
@@ -308,8 +318,11 @@ function ReservationsPage() {
                       <StatusPill value={labelOf(orderLabels, st)} />
                     </div>
                     <p className="mt-3 text-lg font-semibold text-primary">{formatMoney(total)}</p>
-                    {createdAt ? <p className="mt-1 text-[11px] text-muted-foreground">{new Date(createdAt).toLocaleString("fr-FR")}</p> : null}
-                    <div className="mt-3 flex flex-wrap gap-1.5 border-t border-border pt-3">
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {itemCount > 0 ? `${itemCount} article${itemCount > 1 ? "s" : ""}` : "Détail des plats"}
+                      {createdAt ? ` · ${new Date(createdAt).toLocaleString("fr-FR")}` : ""}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-1.5 border-t border-border pt-3" onClick={(event) => event.stopPropagation()}>
                       {st === "received" ? (
                         <>
                           <Button type="button" size="sm" onClick={() => void changeOrderStatus(id, "preparing")}>En préparation</Button>
@@ -322,7 +335,9 @@ function ReservationsPage() {
                         </>
                       ) : st === "ready" ? (
                         <Button type="button" size="sm" onClick={() => void changeOrderStatus(id, "delivered")}>Marquer livrée</Button>
-                      ) : null}
+                      ) : (
+                        <Button type="button" size="sm" variant="ghost" onClick={() => setSelectedOrder(order)}>Voir détails</Button>
+                      )}
                     </div>
                   </article>
                 );
@@ -490,6 +505,131 @@ function ReservationsPage() {
       </div>
       </>
       )}
+
+      {/* Order Detail Popup */}
+      <Dialog open={Boolean(selectedOrder)} onOpenChange={(open) => { if (!open) setSelectedOrder(null); }}>
+        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+          {selectedOrder ? (() => {
+            const order = selectedOrder;
+            const id = String(order["id"] ?? "");
+            const ref = String(order["ref"] ?? "");
+            const name = String(order["customer_name"] ?? "Client");
+            const mode = String(order["mode"] ?? "pickup");
+            const st = String(order["status"] ?? "received");
+            const total = Number(order["computed_total_cents"] ?? order["total_cents"] ?? 0);
+            const createdAt = String(order["created_at"] ?? "");
+            const notes = String(order["notes"] ?? "");
+            const wa = displayWhatsAppContact(String(order["customer_phone"] ?? ""), String(order["customer_wa_id"] ?? ""));
+            const items = Array.isArray(order["food_order_items"])
+              ? (order["food_order_items"] as { name_snapshot?: string; quantity?: number; unit_price_cents?: number }[])
+              : [];
+            const customAnswers = order["custom_answers"] && typeof order["custom_answers"] === "object" && !Array.isArray(order["custom_answers"])
+              ? (order["custom_answers"] as Record<string, unknown>)
+              : null;
+            return (
+              <div className="space-y-5">
+                <DialogHeader>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-md bg-secondary px-2.5 py-1 font-mono text-xs font-semibold">{ref || "CMD"}</span>
+                    <StatusPill value={labelOf(orderLabels, st)} />
+                    <span className="text-xs text-muted-foreground">{labelOf(modeLabels, mode)}</span>
+                  </div>
+                  <DialogTitle className="mt-2 text-xl">{name}</DialogTitle>
+                  <DialogDescription>
+                    {createdAt ? `Passée le ${new Date(createdAt).toLocaleString("fr-FR")}` : "Commande client"}
+                    {currentBusiness?.name ? ` · ${currentBusiness.name}` : ""}
+                  </DialogDescription>
+                </DialogHeader>
+
+                <div className="flex flex-wrap gap-2 rounded-xl bg-secondary/40 p-3">
+                  {st === "received" ? (
+                    <>
+                      <Button type="button" size="sm" onClick={() => void changeOrderStatus(id, "preparing").then(() => setSelectedOrder(null))}>En préparation</Button>
+                      <Button type="button" size="sm" variant="outline" onClick={() => void changeOrderStatus(id, "cancelled").then(() => setSelectedOrder(null))}>Annuler</Button>
+                    </>
+                  ) : null}
+                  {st === "preparing" ? (
+                    <>
+                      <Button type="button" size="sm" onClick={() => void changeOrderStatus(id, "ready").then(() => setSelectedOrder(null))}>Marquer prête</Button>
+                      <Button type="button" size="sm" variant="outline" onClick={() => void changeOrderStatus(id, "cancelled").then(() => setSelectedOrder(null))}>Annuler</Button>
+                    </>
+                  ) : null}
+                  {st === "ready" ? (
+                    <Button type="button" size="sm" onClick={() => void changeOrderStatus(id, "delivered").then(() => setSelectedOrder(null))}>Marquer livrée</Button>
+                  ) : null}
+                  {wa.href ? (
+                    <a
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-muted"
+                      href={wa.href}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />Contacter sur WhatsApp
+                    </a>
+                  ) : null}
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-2.5 rounded-xl border border-border p-4 text-sm">
+                    <h4 className="flex items-center gap-1.5 font-semibold"><User className="h-4 w-4 text-primary" />Client & Contact</h4>
+                    <div className="grid gap-1.5 text-xs">
+                      <p><span className="text-muted-foreground">Nom :</span> <strong>{blank(name)}</strong></p>
+                      <p><span className="text-muted-foreground">Téléphone / WhatsApp :</span> <strong>{wa.label}</strong></p>
+                      <p><span className="text-muted-foreground">Mode :</span> <strong>{labelOf(modeLabels, mode)}</strong></p>
+                      <p><span className="text-muted-foreground">Statut :</span> <strong>{labelOf(orderLabels, st)}</strong></p>
+                    </div>
+                  </div>
+                  <div className="space-y-2.5 rounded-xl border border-border p-4 text-sm">
+                    <h4 className="font-semibold">Total</h4>
+                    <p className="text-2xl font-semibold text-primary">{formatMoney(total)}</p>
+                    <p className="text-xs text-muted-foreground">{items.length} ligne{items.length > 1 ? "s" : ""} de commande</p>
+                  </div>
+                  <div className="space-y-2.5 rounded-xl border border-border p-4 text-sm sm:col-span-2">
+                    <h4 className="font-semibold">Articles commandés</h4>
+                    {items.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">Aucun détail d&apos;article disponible.</p>
+                    ) : (
+                      <ul className="divide-y divide-border text-xs">
+                        {items.map((item, index) => {
+                          const qty = Number(item.quantity ?? 1);
+                          const unit = Number(item.unit_price_cents ?? 0);
+                          return (
+                            <li key={`${item.name_snapshot ?? "item"}-${index}`} className="flex items-center justify-between gap-3 py-2">
+                              <span>
+                                <strong>{qty}×</strong> {blank(item.name_snapshot)}
+                              </span>
+                              <span className="shrink-0 font-medium">{formatMoney(unit * qty)}</span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                    {notes ? (
+                      <div className="mt-2 rounded-lg bg-muted/50 p-3 text-xs">
+                        <p className="font-medium text-muted-foreground">Notes client</p>
+                        <p className="mt-1 whitespace-pre-wrap">{notes}</p>
+                      </div>
+                    ) : null}
+                    {customAnswers && Object.keys(customAnswers).length > 0 ? (
+                      <div className="mt-2 rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs">
+                        <p className="font-semibold text-primary">Réponses au formulaire</p>
+                        <div className="mt-1.5 grid gap-1.5 sm:grid-cols-2">
+                          {Object.entries(customAnswers).map(([k, v]) => (
+                            <p key={k}>
+                              <span className="text-muted-foreground">{k.replace(/_/g, " ")} :</span>{" "}
+                              <strong>{Array.isArray(v) ? v.join(", ") : typeof v === "boolean" ? (v ? "Oui" : "Non") : String(v ?? "—")}</strong>
+                            </p>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            );
+          })() : null}
+        </DialogContent>
+      </Dialog>
 
       {/* Centered Detail Popup Modal */}
       <Dialog open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelected(null); }}>

@@ -276,6 +276,29 @@ function extractGeo(message: string, catalog: ApprovedEstablishment[]) {
   return { city, commune };
 }
 
+const CUISINE_HINTS = [
+  "congolaise", "africaine", "chinoise", "italienne", "francaise", "française", "indienne",
+  "japonaise", "sushi", "pizza", "grill", "barbecue", "bbq", "fast food", "fastfood",
+  "seafood", "poisson", "viande", "vegetarien", "végétarien", "vegan", "libanaise",
+  "turque", "mexicaine", "americaine", "américaine", "brunch", "cafe", "café", "patisserie",
+  "pâtisserie", "boulangerie", "snack", "street food",
+] as const;
+
+function extractCuisine(message: string): string | null {
+  const normalized = normalize(message);
+  for (const hint of CUISINE_HINTS) {
+    if (normalized.includes(normalize(hint))) return hint;
+  }
+  const match = normalized.match(/\bcuisine\s+([a-zàâäéèêëïîôùûüç-]{3,20})\b/);
+  return match?.[1] ?? null;
+}
+
+function matchesCuisine(row: ApprovedEstablishment, cuisine: string) {
+  const blob = normalize(`${row.name} ${row.tagline}`);
+  const needle = normalize(cuisine);
+  return needle.length >= 3 && blob.includes(needle);
+}
+
 function asksForMedia(message: string) {
   return /\b(?:photo|photos|image|images|galerie|video|vid[eé]o|medias?|visuel)\b/.test(normalize(message));
 }
@@ -552,7 +575,7 @@ export async function groundedLiveReply(input: {
       "intent : greeting, clarify, none, discover, details, availability ou action.",
       "Utilise seulement les établissements approuvés listés. Ne devine pas une correspondance quartier/type.",
       "Classe en action toute intention de déposer une réservation, une commande ou un rendez-vous, même si des informations manquent. Une simple question sur le fonctionnement, le prix ou la disponibilité n'est pas une action.",
-      "details si le client demande prix/menu/prestation pour un établissement identifié ; discover si recherche large ; clarify seulement s'il manque une info indispensable.",
+      "details si le client demande prix/menu/prestation pour un établissement identifié ; discover si recherche large (ne jamais lister avant d'avoir ville/commune, et type de cuisine pour un restaurant) ; clarify seulement s'il manque une info indispensable.",
       "greeting seulement pour une salutation sans demande. Une salutation seule reçoit une salutation courte, même si un ancien échange existe.",
       JSON.stringify(catalogForClassifier.map(({ id, name, category, city, commune }) => ({ id, name, category, city, commune }))),
     ].join("\n"),
@@ -655,31 +678,43 @@ export async function groundedLiveReply(input: {
       found = categoryCatalog.slice(0, 6);
     }
   } else if (intent === "discover") {
-    const geo = extractGeo([input.message, ...snippet.map((turn) => turn.body)].join("\n"), categoryCatalog);
+    const conversationBlob = [input.message, ...snippet.map((turn) => turn.body)].join("\n");
+    const geo = extractGeo(conversationBlob, categoryCatalog);
+    const cuisine = extractCuisine(conversationBlob);
     if (!requestedCategory && !geo.city && !geo.commune && currentMatches.length === 0) {
       found = [];
-      facts = "Demande d'abord brièvement au client ce qu'il recherche (restaurant, hôtel, logement ou salon de beauté, et le quartier souhaité) avant de lister tous les établissements.";
+      facts = "Demande d'abord brièvement au client ce qu'il recherche (restaurant, hôtel, logement ou salon de beauté) avant de proposer des établissements.";
     } else {
+      const label = requestedCategory ? (categoryNamesFr[requestedCategory] ?? "établissement") : "établissement";
       const distinctCities = [...new Set(categoryCatalog.map((row) => row.city).filter(Boolean))];
-      if (!geo.city && distinctCities.length > 1 && categoryCatalog.length > 6) {
-        const label = requestedCategory ? (categoryNamesFr[requestedCategory] ?? "établissement") : "établissement";
+      if (!geo.city && distinctCities.length > 1) {
+        found = [];
         facts = `Avec plaisir ! Dans quelle ville souhaitez-vous trouver un ${label} ? (${distinctCities.slice(0, 6).join(", ")})`;
       } else {
         let scoped = geo.city
           ? categoryCatalog.filter((row) => normalize(row.city) === normalize(geo.city!))
           : categoryCatalog;
-        if (!geo.commune) {
-          const communes = [...new Set(scoped.map((row) => row.commune).filter(Boolean))];
-          if (communes.length > 1 && scoped.length > 6) {
-            facts = `Dans quelle commune ou quel quartier${geo.city ? ` de ${geo.city}` : ""} souhaitez-vous aller ? (${communes.slice(0, 6).join(", ")})`;
-          } else {
-            found = scoped.slice(0, 6);
-            facts = listEstablishments(found) || policy.none;
-          }
+        const communes = [...new Set(scoped.map((row) => row.commune).filter(Boolean))];
+        if (!geo.commune && communes.length > 1) {
+          found = [];
+          facts = `Dans quelle commune ou quel quartier${geo.city ? ` de ${geo.city}` : ""} souhaitez-vous aller ? (${communes.slice(0, 8).join(", ")})`;
         } else {
-          scoped = scoped.filter((row) => normalize(row.commune) === normalize(geo.commune!));
-          found = scoped.slice(0, 6);
-          facts = listEstablishments(found) || policy.none;
+          if (geo.commune) {
+            scoped = scoped.filter((row) => normalize(row.commune) === normalize(geo.commune!));
+          }
+          if (requestedCategory === "restaurant" && !cuisine && scoped.length > 1) {
+            found = [];
+            facts = "Quel type de cuisine préférez-vous (congolaise, chinoise, italienne, grill, pizza, poisson…) ?";
+          } else {
+            if (requestedCategory === "restaurant" && cuisine) {
+              const cuisineMatches = scoped.filter((row) => matchesCuisine(row, cuisine));
+              if (cuisineMatches.length > 0) scoped = cuisineMatches;
+            }
+            found = scoped.slice(0, 6);
+            facts = found.length
+              ? `Voici des ${label}s correspondants (ne liste pas d'autres lieux hors NEXORA) :\n${listEstablishments(found)}`
+              : policy.none;
+          }
         }
       }
     }
